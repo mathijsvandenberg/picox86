@@ -11,7 +11,6 @@
 #include "hardware/gpio.h"
 #include "hardware/vreg.h"
 #include "hardware/structs/bus_ctrl.h"
-#include "hardware/structs/ssi.h"
 #include "hardware/dma.h"
 #include "pico/sem.h"
 
@@ -23,7 +22,7 @@
 
 #include "cpux86.h"
 #include "spiflash.h"
-#include "font_8x8.h"
+//#include "font_8x8.h"
 
 
 #define DEBUG 1
@@ -236,7 +235,7 @@ int __not_in_flash("main") main()
 
 	printf("Configuring DVI\n");
 	dvi0.timing = &DVI_TIMING;
-	dvi0.ser_cfg = DEFAULT_DVI_SERIAL_CONFIG;
+	dvi0.ser_cfg = DVI_DEFAULT_SERIAL_CONFIG;
 	dvi_init(&dvi0, next_striped_spin_lock_num(), next_striped_spin_lock_num());
 	ClrScreen();
 
@@ -265,15 +264,15 @@ int __not_in_flash("main") main()
 
 	sleep_ms(1000);
 	SetColor(15,1);
-	SetCursor(0,0);	dviprintf("PICOx86 PC BIOS v0.1 2021 Mathijs van den Berg");
-	SetCursor(1,0);	SetColor(7,0);dviprintf("CPU: ");SetColor(15,0);dviprintf("80186 Pi Pico");
-	SetCursor(2,0);	SetColor(7,0);dviprintf("VIDEO: ");SetColor(15,0);dviprintf("DVI 640x480 60Hz 1bit by Luke Wren (Wren6991)");
-	for (int x=0;x<8193;x++)
+	SetCursor(0,0);	dviprintf("PICOx86 PC BIOS v0.2 2024 Mathijs van den Berg");
+	SetCursor(1,0);	SetColor(7,0);dviprintf("CPU: ");SetColor(15,0);dviprintf("80186 Pi Pico2");
+	SetCursor(2,0);	SetColor(7,0);dviprintf("VIDEO: ");SetColor(15,0);dviprintf("DVI 640x480 60Hz by Luke Wren (Wren6991)");
+	for (int x=0;x<513;x++)
 	{
-		SetCursor(3,0);	dviprintf("RAM: ");SetColor(15,0);dviprintf("%4d",x);SetColor(7,0);dviprintf(" KB [");SetColor(15,0);dviprintf("Espressif ESP-PSRAM64H 64Mbit PSRAM");SetColor(7,0);dviprintf("]");
+		SetCursor(3,0);	dviprintf("RAM: ");SetColor(15,0);dviprintf("%4d",x);SetColor(7,0);dviprintf(" KB [");SetColor(15,0);dviprintf("Onboard RAM");SetColor(7,0);dviprintf("]");
 		sleep_us(250);
 	}
-	SetCursor(4,0);	SetColor(7,0);dviprintf("FDD: 1.44 MB [");SetColor(15,0);dviprintf("ADESTO AT25SF161 16Mbit SPI Flash");SetColor(7,0);dviprintf("]");
+	SetCursor(4,0);	SetColor(7,0);dviprintf("FDD: 1.44 MB [");SetColor(15,0);dviprintf("On board Pico2 SPI FLash");SetColor(7,0);dviprintf("]");
 	SetCursor(5,0);	SetColor(7,0);dviprintf("CPUTEMP: ");
 
 		

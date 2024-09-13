@@ -11,13 +11,12 @@
 #include "hardware/gpio.h"
 #include "hardware/vreg.h"
 #include "hardware/structs/bus_ctrl.h"
-#include "hardware/structs/ssi.h"
 #include "hardware/dma.h"
 #include "pico/sem.h"
 #include "cpux86.h"
 
-#include "floppy.h"
-/*
+//#include "floppy.h"
+
 static uint8_t floppy_img[] = { 0x66, 0xB8, 0x23, 0x01, 
 								0x66, 0xBB, 0x67, 0x45,
 								0x66, 0xB9, 0xAB, 0x89,
@@ -34,7 +33,7 @@ static uint8_t floppy_img[] = { 0x66, 0xB8, 0x23, 0x01,
 								0xB6, 0x04,
 								0x90,
 								0x60}; 
-*/	
+	
 
 uint8_t ram[128*1024];
 cpu_t cpu;
