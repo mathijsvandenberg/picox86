@@ -5,11 +5,14 @@
  * SingleStepTests/8088 v2 (host/sst_runner). Undocumented behaviour is
  * included where the suite tests it: SALC, SETMO, opcode aliases, REP
  * negating IMUL/IDIV, the -127..127 IDIV range, multi-bit shift flags.
- * TODO:
- *   - 80186 mode: 60-6F, C0, C1, C8, C9 are 8086 aliases here; a 186 model
- *     turns them into PUSHA, POPA, BOUND, PUSH imm, IMUL imm, INS/OUTS,
- *     shift by imm8, ENTER, LEAVE, and makes undefined opcodes raise INT 6.
- *   - Cycle-exact timing (step() returns an estimate) and the prefetch queue.
+ *
+ * I8086_MODEL_80186 adds the 186 instructions (checked against the 80286
+ * real-mode suite, see tests/fetch_186.py), masks shift counts to 5 bits,
+ * drops the REP-negates quirk and raises INT 6 on 0F, 63-67, F1, FE/7 and
+ * FF/7, as listed in Intel's 80C186 manuals. Divide errors still return past
+ * the DIV, as on the 8086.
+ *
+ * TODO: cycle-exact timing (step() returns an estimate) and the prefetch queue.
  */
 #include <string.h>
 #include "i8086.h"
@@ -350,6 +353,20 @@ void i8086_interrupt(i8086_t *c, uint8_t n)
     c->halted = 0;
 }
 
+/* 186 exceptions that point back at the instruction (prefixes included). */
+static int fault(i8086_t *c, const insn_t *in, uint8_t n)
+{
+    c->ip = in->start_ip;
+    i8086_interrupt(c, n);
+    return 0;
+}
+
+/* 186: undefined opcode. */
+static int ud(i8086_t *c, const insn_t *in)
+{
+    return fault(c, in, 6);
+}
+
 /* ---- instruction groups --------------------------------------------------- */
 
 /* 00-3F, forms 0-5: Eb,Gb  Ev,Gv  Gb,Eb  Gv,Ev  AL,Ib  AX,Iv */
@@ -380,7 +397,8 @@ static int op_alu(i8086_t *c, const insn_t *in, int aop, int form)
     return 0;
 }
 
-/* A4-A7, AA-AF. With REP the whole loop runs in this step, unless the machine
+/* A4-A7, AA-AF, and on the 186 6C-6F (INS/OUTS).
+ * With REP the whole loop runs in this step, unless the machine
  * raises irq_pending: then IP goes back to the prefix so the IRQ can be taken
  * and the instruction resumes afterwards, as on real hardware. */
 static int op_string(i8086_t *c, const insn_t *in, uint8_t op)
@@ -415,6 +433,14 @@ static int op_string(i8086_t *c, const insn_t *in, uint8_t op)
             set_reg(c, REG_AX, w, mrd(c, src, c->r[REG_SI], w));
             c->r[REG_SI] = (uint16_t)(c->r[REG_SI] + d);
             break;
+        case 0x6C: /* INS (186) */
+            mwr(c, c->s[SEG_ES], c->r[REG_DI], w, io_in(c, c->r[REG_DX], w));
+            c->r[REG_DI] = (uint16_t)(c->r[REG_DI] + d);
+            break;
+        case 0x6E: /* OUTS (186) */
+            io_out(c, c->r[REG_DX], w, mrd(c, src, c->r[REG_SI], w));
+            c->r[REG_SI] = (uint16_t)(c->r[REG_SI] + d);
+            break;
         default:   /* AE: SCAS */
             alu(c, ALU_CMP, get_reg(c, REG_AX, w), mrd(c, c->s[SEG_ES], c->r[REG_DI], w), w);
             c->r[REG_DI] = (uint16_t)(c->r[REG_DI] + d);
@@ -433,21 +459,24 @@ static int op_string(i8086_t *c, const insn_t *in, uint8_t op)
     }
 }
 
-/* D0-D3: ROL ROR RCL RCR SHL SHR SETMO SAR, by 1 or by CL.
- * The 8088 microcode shifts one bit per iteration and updates the flags each
- * time, so looping here gives the real CPU's flags for every count, including
- * the officially undefined OF of multi-bit shifts. The 8086 does not mask the
- * count, so CL = 200 really loops 200 times. */
+/* D0-D3: ROL ROR RCL RCR SHL SHR SETMO SAR, by 1 or by CL; on the 186 also
+ * C0/C1: by imm8. The 8088 microcode shifts one bit per iteration and updates
+ * the flags each time, so looping here gives the real CPU's flags for every
+ * count, including the officially undefined OF of multi-bit shifts. The 8086
+ * does not mask the count, so CL = 200 really loops 200 times; the 186 masks
+ * it to 5 bits. */
 static int op_shift(i8086_t *c, const insn_t *in, uint8_t op)
 {
     int w = op & 1;
     modrm_t m = decode_modrm(c, in);
     unsigned v = rm_rd(c, &m, w);
-    unsigned count = (op & 2) ? (c->r[REG_CX] & 0xFFu) : 1u;
+    unsigned count = (op < 0xD0) ? fetch8(c) : (op & 2) ? (c->r[REG_CX] & 0xFFu) : 1u;
     unsigned msb = w ? 0x8000u : 0x80u;
     unsigned mask = w ? 0xFFFFu : 0xFFu;
     unsigned f = c->flags;
 
+    if (c->model >= I8086_MODEL_80186)
+        count &= 0x1Fu;
     if (count == 0)
         return 0;
     while (count--) {
@@ -483,10 +512,17 @@ static int op_shift(i8086_t *c, const insn_t *in, uint8_t op)
             v = old >> 1;
             of = (old & msb) != 0;
             break;
-        case 6: /* SETMO (undocumented): operand = all ones */
-            cf = 0;
-            v = mask;
-            of = 0;
+        case 6: /* undocumented. 8088: SETMO, operand = all ones. 186: SHL,
+                 * as on the 286 (the reference the 186 mode is tested with) */
+            if (c->model >= I8086_MODEL_80186) {
+                cf = (old & msb) != 0;
+                v = (old << 1) & mask;
+                of = ((v & msb) != 0) ^ cf;
+            } else {
+                cf = 0;
+                v = mask;
+                of = 0;
+            }
             break;
         default: /* SAR */
             cf = old & 1u;
@@ -562,12 +598,13 @@ static int cord(i8086_t *c, unsigned tmpa, unsigned tmpb, unsigned tmpc, int w,
 }
 
 /* F6/F7 reg 4-7. Quirks of the 8086 microcode that software can observe:
- *  - a REP prefix negates the result of IMUL and the quotient of IDIV;
+ *  - a REP prefix negates the result of IMUL and the quotient of IDIV
+ *    (8088 model only);
  *  - IDIV can only produce quotients -127..127 (-32767..32767): the most
  *    negative value raises a divide error, unlike on the 286 and later. */
 static int op_muldiv(i8086_t *c, const insn_t *in, int op, int w, uint16_t src)
 {
-    int negate = in->rep != 0;
+    int negate = in->rep != 0 && c->model == I8086_MODEL_8088;
 
     switch (op) {
     case 4: { /* MUL */
@@ -687,7 +724,9 @@ static int op_bcd(i8086_t *c, uint8_t op)
     return 0;
 }
 
-/* FE: INC/DEC Eb.  FF: INC DEC CALL CALLF JMP JMPF PUSH Ev */
+/* FE: INC/DEC Eb.  FF: INC DEC CALL CALLF JMP JMPF PUSH Ev.
+ * FE /2-/7 are undefined and not covered by the test suite; they run here as
+ * the FF forms with a byte operand (high byte FF), which is unverified. */
 static int op_grp45(i8086_t *c, const insn_t *in, int w)
 {
     modrm_t m = decode_modrm(c, in);
@@ -697,16 +736,16 @@ static int op_grp45(i8086_t *c, const insn_t *in, int w)
         rm_wr(c, &m, w, incdec(c, rm_rd(c, &m, w), m.reg, w));
         return 0;
     }
-    if (!w)
-        return I8086_UNIMPLEMENTED; /* FE /2-/7 are undefined */
+    if (m.reg == 7 && c->model >= I8086_MODEL_80186)
+        return ud(c, in);
     switch (m.reg) {
     case 2: /* CALL near indirect */
-        v = rm_rd(c, &m, 1);
+        v = w ? rm_rd(c, &m, 1) : (uint16_t)(0xFF00u | rm_rd(c, &m, 0));
         push16(c, c->ip);
         c->ip = v;
         return 0;
     case 3: /* CALL far indirect */
-        v = rm_rd(c, &m, 1);
+        v = w ? rm_rd(c, &m, 1) : (uint16_t)(0xFF00u | rm_rd(c, &m, 0));
         seg = rm_rd_hi(c, &m);
         push16(c, c->s[SEG_CS]);
         push16(c, c->ip);
@@ -714,19 +753,97 @@ static int op_grp45(i8086_t *c, const insn_t *in, int w)
         c->s[SEG_CS] = seg;
         return 0;
     case 4: /* JMP near indirect */
-        c->ip = rm_rd(c, &m, 1);
+        c->ip = w ? rm_rd(c, &m, 1) : (uint16_t)(0xFF00u | rm_rd(c, &m, 0));
         return 0;
     case 5: /* JMP far indirect */
-        v = rm_rd(c, &m, 1);
+        v = w ? rm_rd(c, &m, 1) : (uint16_t)(0xFF00u | rm_rd(c, &m, 0));
         c->s[SEG_CS] = rm_rd_hi(c, &m);
         c->ip = v;
         return 0;
     default: /* 6 PUSH, 7 alias. PUSH SP pushes the already-decremented SP. */
         c->r[REG_SP] = (uint16_t)(c->r[REG_SP] - 2);
-        v = rm_rd(c, &m, 1);
+        v = w ? rm_rd(c, &m, 1) : (uint16_t)(0xFF00u | rm_rd(c, &m, 0));
         wr16(c, c->s[SEG_SS], c->r[REG_SP], v);
         return 0;
     }
+}
+
+/* 186: 60-6F. PUSHA POPA BOUND (63-67 undefined) PUSH IMUL PUSH IMUL INS OUTS */
+static int op_186(i8086_t *c, const insn_t *in, uint8_t op)
+{
+    modrm_t m;
+    int i;
+
+    switch (op) {
+    case 0x60: { /* PUSHA: SP is stored as it was before the first push */
+        uint16_t sp = c->r[REG_SP];
+        for (i = REG_AX; i <= REG_DI; i++)
+            push16(c, i == REG_SP ? sp : c->r[i]);
+        return 0;
+    }
+    case 0x61: /* POPA: the stored SP is skipped */
+        for (i = REG_DI; i >= REG_AX; i--) {
+            uint16_t v = pop16(c);
+            if (i != REG_SP)
+                c->r[i] = v;
+        }
+        return 0;
+    case 0x62: { /* BOUND Gv, Md: INT 5 unless lower <= index <= upper (signed) */
+        int16_t idx, lo, hi;
+        m = decode_modrm(c, in);
+        if (m.is_reg)
+            return ud(c, in);
+        idx = (int16_t)c->r[m.reg];
+        lo = (int16_t)rm_rd(c, &m, 1);
+        hi = (int16_t)rm_rd_hi(c, &m);
+        if (idx < lo || idx > hi)
+            return fault(c, in, 5);
+        return 0;
+    }
+    case 0x68: /* PUSH imm16 */
+        push16(c, fetch16(c));
+        return 0;
+    case 0x6A: /* PUSH imm8, sign-extended */
+        push16(c, (uint16_t)(int8_t)fetch8(c));
+        return 0;
+    case 0x69: case 0x6B: { /* IMUL Gv, Ev, imm16 / imm8 (sign-extended) */
+        int32_t r;
+        int16_t a, b;
+        m = decode_modrm(c, in);
+        a = (int16_t)rm_rd(c, &m, 1);
+        b = op == 0x69 ? (int16_t)fetch16(c) : (int16_t)(int8_t)fetch8(c);
+        r = (int32_t)a * b;
+        c->r[m.reg] = (uint16_t)r;
+        set_flag(c, F_CF | F_OF, r != (int16_t)r);
+        return 0;
+    }
+    case 0x6C: case 0x6D: case 0x6E: case 0x6F: /* INS / OUTS */
+        return op_string(c, in, op);
+    default: /* 63-67 */
+        return ud(c, in);
+    }
+}
+
+/* 186: C8 ENTER imm16, imm8. Builds a stack frame; levels above 0 copy the
+ * enclosing frame pointers (the level is taken mod 32). */
+static int op_enter(i8086_t *c)
+{
+    uint16_t size = fetch16(c);
+    unsigned level = fetch8(c) & 0x1Fu;
+    uint16_t frame;
+
+    push16(c, c->r[REG_BP]);
+    frame = c->r[REG_SP];
+    if (level) {
+        while (--level) {
+            c->r[REG_BP] = (uint16_t)(c->r[REG_BP] - 2);
+            push16(c, rd16(c, c->s[SEG_SS], c->r[REG_BP]));
+        }
+        push16(c, frame);
+    }
+    c->r[REG_BP] = frame;
+    c->r[REG_SP] = (uint16_t)(c->r[REG_SP] - size);
+    return 0;
 }
 
 /* ---- dispatch ------------------------------------------------------------- */
@@ -744,7 +861,11 @@ static int execute(i8086_t *c, const insn_t *in, uint8_t op)
     case 0x06: case 0x0E: case 0x16: case 0x1E: /* PUSH sreg */
         push16(c, c->s[(op >> 3) & 3]);
         return 0;
-    case 0x07: case 0x0F: case 0x17: case 0x1F: /* POP sreg (0F = POP CS, 8086 only) */
+    case 0x0F: /* POP CS on the 8086; undefined on the 186 */
+        if (c->model >= I8086_MODEL_80186)
+            return ud(c, in);
+        /* fall through */
+    case 0x07: case 0x17: case 0x1F: /* POP sreg */
         c->s[(op >> 3) & 3] = pop16(c);
         c->irq_shadow = 1;
         return 0;
@@ -761,7 +882,10 @@ static int execute(i8086_t *c, const insn_t *in, uint8_t op)
         c->r[op & 7] = v;
         return 0;
 
-    CASE16(0x60): /* 8086/8088: aliases of 70-7F */
+    CASE16(0x60): /* 186 instructions; on the 8086 aliases of 70-7F */
+        if (c->model >= I8086_MODEL_80186)
+            return op_186(c, in, op);
+        return execute(c, in, (uint8_t)(op + 0x10));
     CASE16(0x70): { /* Jcc rel8 */
         int8_t d = (int8_t)fetch8(c);
         if (cond(c, op & 15))
@@ -876,12 +1000,16 @@ static int execute(i8086_t *c, const insn_t *in, uint8_t op)
         c->r[op & 7] = fetch16(c);
         return 0;
 
-    case 0xC0: case 0xC2: /* RET imm16 (C0 is an 8086 alias) */
+    case 0xC0: case 0xC1: /* 186: shift Eb/Ev, imm8. 8086: aliases of C2/C3 */
+        if (c->model >= I8086_MODEL_80186)
+            return op_shift(c, in, op);
+        return execute(c, in, (uint8_t)(op + 2));
+    case 0xC2: /* RET imm16 */
         a = fetch16(c);
         c->ip = pop16(c);
         c->r[REG_SP] = (uint16_t)(c->r[REG_SP] + a);
         return 0;
-    case 0xC1: case 0xC3: /* RET (C1 is an 8086 alias) */
+    case 0xC3: /* RET */
         c->ip = pop16(c);
         return 0;
     case 0xC4: case 0xC5: /* LES / LDS (the register form is undefined) */
@@ -895,13 +1023,21 @@ static int execute(i8086_t *c, const insn_t *in, uint8_t op)
         v = w ? fetch16(c) : fetch8(c);
         rm_wr(c, &m, w, v);
         return 0;
-    case 0xC8: case 0xCA: /* RETF imm16 (C8 is an 8086 alias) */
+    case 0xC8: case 0xC9: /* 186: ENTER / LEAVE. 8086: aliases of CA/CB */
+        if (c->model < I8086_MODEL_80186)
+            return execute(c, in, (uint8_t)(op + 2));
+        if (op == 0xC8)
+            return op_enter(c);
+        c->r[REG_SP] = c->r[REG_BP]; /* LEAVE */
+        c->r[REG_BP] = pop16(c);
+        return 0;
+    case 0xCA: /* RETF imm16 */
         a = fetch16(c);
         c->ip = pop16(c);
         c->s[SEG_CS] = pop16(c);
         c->r[REG_SP] = (uint16_t)(c->r[REG_SP] + a);
         return 0;
-    case 0xC9: case 0xCB: /* RETF (C9 is an 8086 alias) */
+    case 0xCB: /* RETF */
         c->ip = pop16(c);
         c->s[SEG_CS] = pop16(c);
         return 0;
@@ -1000,6 +1136,8 @@ static int execute(i8086_t *c, const insn_t *in, uint8_t op)
         io_out(c, c->r[REG_DX], w, c->r[REG_AX]);
         return 0;
 
+    case 0xF1: /* only reaches here on the 186 (an alias of LOCK on the 8086) */
+        return ud(c, in);
     case 0xF4: /* HLT: the machine wakes us with an interrupt */
         c->halted = 1;
         return 0;
@@ -1016,7 +1154,7 @@ static int execute(i8086_t *c, const insn_t *in, uint8_t op)
     case 0x27: case 0x2F: case 0x37: case 0x3F: /* DAA DAS AAA AAS */
         return op_bcd(c, op);
 
-    default: /* only reachable for opcodes a future CPU model leaves out */
+    default: /* not reached: every opcode is handled above */
         return I8086_UNIMPLEMENTED;
     }
 }
@@ -1063,8 +1201,8 @@ int i8086_step(i8086_t *c)
             in.seg = (op >> 3) & 3;
         else if ((op & 0xFEu) == 0xF2u) /* F2 REPNE, F3 REP/REPE */
             in.rep = op;
-        else if ((op & 0xFEu) != 0xF0u) /* F0/F1 LOCK: ignored */
-            break;
+        else if (op != 0xF0u && (op != 0xF1u || c->model != I8086_MODEL_8088))
+            break;                      /* F0 LOCK (and F1 on the 8086): ignored */
     }
     c->last_op = op;
 

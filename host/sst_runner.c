@@ -6,8 +6,10 @@
  * A directory runs every *.json.gz / *.json in it (sorted by name) and uses
  * the metadata.json found there for the undefined-flag masks. Files may be
  * gzipped or plain JSON. Test data: https://github.com/SingleStepTests/8088
+ * (and tests/fetch_186.py for 80186 vectors derived from the 80286 suite).
  *
  * Options:
+ *   --cpu 186    run as an 80186 (default: 8088)
  *   -m FILE      metadata.json to use (default: the one next to the tests)
  *   -n N         print at most N failing tests per file (default 3)
  *   --only LIST  comma-separated file-name prefixes, e.g. --only 00,80.,F6.3
@@ -438,6 +440,7 @@ static void t_io_wr(void *ctx, uint16_t port, uint8_t v)
 
 static i8086_bus_t bus;
 static i8086_t cpu;
+static int opt_model = I8086_MODEL_8088;
 
 static void bus_setup(void)
 {
@@ -537,6 +540,7 @@ static int run_test(const test_t *t, int print)
     nwlog = 0;
 
     regs_to_cpu(t->init);
+    cpu.model = (uint8_t)opt_model;
     cpu.halted = 0;
     cpu.irq_pending = 0;
     cpu.irq_shadow = 0;
@@ -683,7 +687,7 @@ static void try_meta_next_to(const char *path, int is_directory)
 static void usage(void)
 {
     fprintf(stderr,
-            "usage: sst_runner [-m metadata.json] [-n N] [--only LIST] [--strict] [--stop] <dir|file>...\n");
+            "usage: sst_runner [--cpu 8088|186] [-m metadata.json] [-n N] [--only LIST] [--strict] [--stop] <dir|file>...\n");
 }
 
 int main(int argc, char **argv)
@@ -698,6 +702,14 @@ int main(int argc, char **argv)
             opt_max_print = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--only") && i + 1 < argc) {
             opt_only = argv[++i];
+        } else if (!strcmp(argv[i], "--cpu") && i + 1 < argc) {
+            i++;
+            if (!strcmp(argv[i], "186") || !strcmp(argv[i], "80186") || !strcmp(argv[i], "188"))
+                opt_model = I8086_MODEL_80186;
+            else if (!strcmp(argv[i], "8088") || !strcmp(argv[i], "8086"))
+                opt_model = I8086_MODEL_8088;
+            else
+                usage();
         } else if (!strcmp(argv[i], "--strict")) {
             opt_strict = 1;
         } else if (!strcmp(argv[i], "--stop")) {
@@ -717,7 +729,8 @@ int main(int argc, char **argv)
     bus_setup();
     for (i = 1; i < argc && !(opt_stop && any_fail); i++) {
         const char *path = argv[i];
-        if (!strcmp(path, "-m") || !strcmp(path, "-n") || !strcmp(path, "--only")) {
+        if (!strcmp(path, "-m") || !strcmp(path, "-n") || !strcmp(path, "--only") ||
+            !strcmp(path, "--cpu")) {
             i++;
             continue;
         }

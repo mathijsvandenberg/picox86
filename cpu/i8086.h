@@ -51,6 +51,11 @@ typedef struct i8086_bus {
     void    (*io_wr)(void *ctx, uint16_t port, uint8_t v);
 } i8086_bus_t;
 
+/* CPU models. The 80186 adds PUSHA/POPA, BOUND, PUSH imm, IMUL imm, INS/OUTS,
+ * shifts by imm8 and ENTER/LEAVE (opcodes the 8088 treats as aliases), masks
+ * shift counts to 5 bits, and raises INT 6 on undefined opcodes. */
+enum { I8086_MODEL_8088, I8086_MODEL_80186 };
+
 typedef struct i8086 {
     uint16_t r[8];        /* AX CX DX BX SP BP SI DI */
     uint16_t s[4];        /* ES CS SS DS */
@@ -58,6 +63,7 @@ typedef struct i8086 {
     uint16_t flags;
     i8086_bus_t *bus;
 
+    uint8_t  model;       /* I8086_MODEL_xx; i8086_init() picks the 8088 */
     uint8_t  halted;      /* HLT executed; cleared when an interrupt is taken */
     uint8_t  irq_pending; /* set by the machine; lets long REP loops yield */
     uint8_t  irq_shadow;  /* 1 after MOV/POP sreg and STI: no IRQ before the next instruction */
