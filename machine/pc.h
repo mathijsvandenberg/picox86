@@ -1,0 +1,152 @@
+/*
+ * pc.h - a portable IBM PC/XT built around cpu/i8086.
+ *
+ * The machine owns the chips of a 5160 motherboard plus a CGA and a floppy
+ * controller, and runs them in emulated time (CPU clocks). It does no I/O of
+ * its own: the platform supplies RAM, the BIOS image and disk access through
+ * pc_host_t, feeds keys with pc_key(), and draws the screen from the CGA
+ * state (pc->vram, pc->cga). The same code runs on a PC (host/pcemu.c) and on
+ * the RP2040/RP2350.
+ *
+ * Memory map:  00000-(RAM)   conventional RAM, supplied by the platform
+ *              B8000-BFFFF   CGA 16 KB video RAM (mirrored at BC000)
+ *              (1M - size)   BIOS ROM, e.g. GLaBIOS (8 KB at FE000)
+ *              anything else reads FF, writes are dropped
+ */
+#ifndef PC_H
+#define PC_H
+
+#include <stdint.h>
+#include "i8086.h"
+
+#define PC_CPU_HZ        4772727u /* 14.31818 MHz / 3 */
+#define PC_CLKS_PER_TICK 4u       /* CPU clocks per PIT tick (1.193 MHz) */
+#define PC_FLOPPIES      2
+
+/* ---- platform services ---------------------------------------------------- */
+
+struct pc;
+
+typedef struct pc_host {
+    void *ctx;
+    /* Disk images. drive: 0-1 = floppy A-B. Transfer count 512-byte sectors
+     * at a linear sector number. Return 0 on success. Required if a disk is
+     * inserted. */
+    int  (*disk_read)(void *ctx, int drive, uint32_t lba, uint8_t *buf, unsigned count);
+    int  (*disk_write)(void *ctx, int drive, uint32_t lba, const uint8_t *buf, unsigned count);
+    /* Optional: PC speaker. freq_hz = 0 means silent. */
+    void (*speaker)(void *ctx, unsigned freq_hz);
+    /* Optional: writes to port 80h (POST codes). */
+    void (*post_code)(void *ctx, uint8_t code);
+    /* Optional, for debugging: called before every instruction. */
+    void (*trace)(void *ctx, const struct pc *pc);
+} pc_host_t;
+
+/* ---- chips ------------------------------------------------------------- */
+
+typedef struct {               /* 8259A interrupt controller */
+    uint8_t irr, isr, imr;
+    uint8_t icw1, vector, icw_step, auto_eoi, read_isr;
+} pc_pic_t;
+
+typedef struct {               /* one 8253 counter */
+    uint32_t reload;           /* N, 1..65536 */
+    uint32_t count;            /* modes 0,1,2,4,5: current count; mode 3: phase */
+    uint16_t latch;
+    uint8_t  mode, rw, armed, out, gate, fired;
+    uint8_t  latched, rd_hi, wr_hi, wr_lsb;
+} pc_pit_ch_t;
+
+typedef struct {
+    pc_pit_ch_t ch[3];
+    uint64_t synced;           /* emulated time the counters are valid for */
+} pc_pit_t;
+
+typedef struct {               /* 8237 DMA controller + page registers */
+    uint16_t base_addr[4], addr[4], base_count[4], count[4];
+    uint8_t  mode[4], page[4];
+    uint8_t  cmd, status, mask, temp, flipflop;
+} pc_dma_t;
+
+typedef struct {               /* 8255 PPI port B + XT keyboard interface */
+    uint8_t  portb;            /* last write to port 61h */
+    uint8_t  data;             /* scancode latch, port 60h */
+    uint8_t  full;             /* latch holds a byte (IRQ 1 requested) */
+    uint8_t  q[64];            /* scancodes waiting to be shifted in */
+    uint8_t  qhead, qtail;
+    uint64_t next;             /* earliest time for the next byte */
+} pc_kbd_t;
+
+typedef struct {               /* CGA: 6845 CRTC + mode/colour registers */
+    uint8_t index, reg[18];
+    uint8_t mode, color;
+} pc_cga_t;
+
+typedef struct {               /* one floppy drive */
+    uint8_t  present;          /* the drive exists (seeks work without a disk) */
+    uint8_t  media, wp, heads, spt;
+    uint16_t cyls, cyl;
+} pc_fdd_t;
+
+typedef struct {               /* NEC 765 floppy controller */
+    uint8_t  dor, msr;
+    uint8_t  cmd[9], ncmd, cmd_len;
+    uint8_t  res[7], nres, res_pos;
+    uint8_t  st0, sense_pending, reset_sense, busy;
+    uint64_t done_at;          /* emulated time the current command completes */
+    pc_fdd_t fdd[PC_FLOPPIES];
+} pc_fdc_t;
+
+/* ---- the machine ---------------------------------------------------------- */
+
+typedef struct pc {
+    i8086_t     cpu;
+    i8086_bus_t bus;
+    pc_host_t   host;
+
+    uint8_t    *ram;
+    uint32_t    ram_size;
+    const uint8_t *bios;
+    uint32_t    bios_size;
+    uint8_t     vram[16384];
+
+    uint64_t    cycles;        /* emulated CPU clocks since power-on */
+    uint64_t    next_event;    /* when a chip next needs attention */
+    uint8_t     switches;      /* SW1 DIP switches = BIOS equipment byte */
+    uint8_t     nmi_mask;
+    int         error;         /* set when the CPU hits an unimplemented opcode */
+
+    pc_pic_t    pic;
+    pc_pit_t    pit;
+    pc_dma_t    dma;
+    pc_kbd_t    kbd;
+    pc_cga_t    cga;
+    pc_fdc_t    fdc;
+} pc_t;
+
+/* Set up the machine. ram_size: multiple of 4 KB, up to 640 KB. The BIOS
+ * image is mapped so that it ends at FFFFF. cpu_model: I8086_MODEL_xx. */
+void pc_init(pc_t *pc, const pc_host_t *host, uint8_t *ram, uint32_t ram_size,
+             const uint8_t *bios, uint32_t bios_size, int cpu_model);
+void pc_reset(pc_t *pc);
+
+/* Floppy image in drive 0/1 of `bytes` total size (geometry is derived from
+ * the size: 160K-1.44M). bytes = 0 ejects. Returns 0, or -1 for a size that
+ * is not a known floppy format. */
+int  pc_insert_floppy(pc_t *pc, int drive, uint32_t bytes, int write_protected);
+
+/* Run at least `clocks` CPU clocks. Returns the number actually run; stops
+ * early (returning less) if pc->error gets set. */
+uint32_t pc_run(pc_t *pc, uint32_t clocks);
+
+/* Queue an XT (set 1) scancode: make code, or make | 0x80 for break. */
+void pc_key(pc_t *pc, uint8_t scancode);
+
+/* CGA status, for renderers: text columns (40/80) or 0 in graphics modes,
+ * start address of the visible page and cursor position (word offsets in
+ * vram), cursor visible flag (blink phase included). */
+int  pc_cga_columns(const pc_t *pc);
+uint16_t pc_cga_start(const pc_t *pc);
+int  pc_cga_cursor(const pc_t *pc, uint16_t *offset);
+
+#endif

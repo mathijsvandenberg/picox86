@@ -1,4 +1,5 @@
-# Host (PC) build of the portable picox86 code: CPU core + test runner.
+# Host (PC) build of the portable picox86 code: CPU core, test runner, and the
+# PC/XT machine with a console front-end (pcemu).
 #
 #   cmake -S host -B host/build
 #   cmake --build host/build --config Release
@@ -14,17 +15,24 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 add_subdirectory(../cpu ${CMAKE_BINARY_DIR}/cpu)
+add_subdirectory(../machine ${CMAKE_BINARY_DIR}/machine)
 
 add_executable(sst_runner sst_runner.c json.c gunzip.c)
 target_link_libraries(sst_runner PRIVATE i8086)
 
+add_executable(pcemu pcemu.c)
+target_link_libraries(pcemu PRIVATE machine)
+
 if(MSVC)
-    target_compile_options(i8086 PRIVATE /W4)
-    target_compile_options(sst_runner PRIVATE /W4)
+    foreach(t i8086 machine sst_runner pcemu)
+        target_compile_options(${t} PRIVATE /W4)
+    endforeach()
     target_compile_definitions(sst_runner PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_definitions(pcemu PRIVATE _CRT_SECURE_NO_WARNINGS)
 else()
-    target_compile_options(i8086 PRIVATE -Wall -Wextra)
-    target_compile_options(sst_runner PRIVATE -Wall -Wextra)
+    foreach(t i8086 machine sst_runner pcemu)
+        target_compile_options(${t} PRIVATE -Wall -Wextra)
+    endforeach()
 endif()
 
 # ctest runs the suite when it has been downloaded (tests/fetch_sst.py).
