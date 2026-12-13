@@ -1,6 +1,14 @@
-# Generated Cmake Pico project file
+# picox86 firmware for the Raspberry Pi Pico (RP2040) and Pico 2 (RP2350).
+#
+# Easiest: run build.ps1 (Windows) or build.sh (Linux/macOS) in the repository
+# root. By hand:
+#   cmake -G Ninja -S picox86 -B picox86/build-pico2 -DPICO_BOARD=pico2
+#   cmake --build picox86/build-pico2
+# The SDK and tools are found by pico_env.cmake (see there); nothing needs to
+# be set up beyond the Raspberry Pi Pico VS Code extension having been
+# installed once, or arm-none-eabi-gcc + git on the PATH.
 
-cmake_minimum_required(VERSION 3.13)
+cmake_minimum_required(VERSION 3.21)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
@@ -25,7 +33,9 @@ endif()
 # ====================================================================================
 set(PICO_BOARD pico2 CACHE STRING "Board type")
 
-# Pull in Raspberry Pi Pico SDK (must be before project)
+# Find the SDK, toolchain, pioasm and picotool if nothing above did, then
+# pull in the Raspberry Pi Pico SDK (must be before project)
+include(pico_env.cmake)
 include(pico_sdk_import.cmake)
 
 project(picox86 C CXX ASM)
@@ -38,6 +48,13 @@ pico_sdk_init()
 # add_definitions(-DRUN_FROM_CRYSTAL)
 
 add_subdirectory(libdvi)
+
+# The portable 8086 core and PC/XT machine (also built and tested on a PC in
+# host/). Built here too so the ARM compiler checks them.
+add_subdirectory(../cpu cpu)
+add_subdirectory(../machine machine)
+target_compile_options(i8086 PRIVATE -Wall -Wextra)
+target_compile_options(machine PRIVATE -Wall -Wextra)
 
 # Add executable. Default name is the project name, version 0.1
 add_executable(picox86
@@ -67,7 +84,8 @@ target_link_libraries(picox86
 	hardware_dma
 	hardware_sync
 	pico_multicore
-	libdvi)
+	libdvi
+	machine)
 
 # create map/bin/hex file etc.
 pico_add_extra_outputs(picox86)

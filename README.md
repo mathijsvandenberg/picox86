@@ -41,3 +41,16 @@ Hardware used on bottom of PCB:
 - QSPI PSRAM 64Mbit (can clock up to 133 MHz / 4bit) which results in up to 66 Mbyte/sec sequential access and about 13 Mbyte/sec random access. Goal is to offload the RAM access with PIO and a small cache.
 
 
+
+Building and running (2026 rewrite)
+-----------------------------------
+
+The emulator was restarted on a new, tested core: `cpu/` is a portable 8086/8088 (+ optional 80186) that passes the SingleStepTests suites, and `machine/` is a PC/XT around it that boots GLaBIOS and FreeDOS. Both build on a PC and in the firmware.
+
+```
+.\build.ps1                  # Windows: PC tools + Pico 2 firmware  (./build.sh elsewhere)
+python tools/fetch_sw.py     # GLaBIOS + FreeDOS into sw/
+host\build\Release\pcemu --bios sw\glabios\GLABIOS_0.4.2_8X.ROM --fda sw\freedos\720k\x86BOOT.img
+```
+
+The only setup needed is the Raspberry Pi Pico VS Code extension (installed once) and, for the PC tools, Visual Studio with C++. Details: [host/README.md](host/README.md).

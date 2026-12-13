@@ -6,3 +6,6 @@ picox86/build/
 build/
 # Downloaded guest software (tools/fetch_sw.py)
 sw/
+# Pico SDK downloaded by picox86/pico_env.cmake when none is installed
+.deps/
+picox86/build-*/
