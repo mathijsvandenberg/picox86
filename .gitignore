@@ -1,0 +1,6 @@
+# Host (PC) build output and downloaded CPU test data
+host/build/
+tests/sst/
+# Firmware build output
+picox86/build/
+build/

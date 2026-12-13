@@ -1,0 +1,37 @@
+# Host (PC) build of the portable picox86 code: CPU core + test runner.
+#
+#   cmake -S host -B host/build
+#   cmake --build host/build --config Release
+#   python tests/fetch_sst.py              (downloads the test suite)
+#   ctest --test-dir host/build -C Release (or run sst_runner directly)
+cmake_minimum_required(VERSION 3.16)
+project(picox86_host C)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
+
+add_subdirectory(../cpu ${CMAKE_BINARY_DIR}/cpu)
+
+add_executable(sst_runner sst_runner.c json.c gunzip.c)
+target_link_libraries(sst_runner PRIVATE i8086)
+
+if(MSVC)
+    target_compile_options(i8086 PRIVATE /W4)
+    target_compile_options(sst_runner PRIVATE /W4)
+    target_compile_definitions(sst_runner PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+    target_compile_options(i8086 PRIVATE -Wall -Wextra)
+    target_compile_options(sst_runner PRIVATE -Wall -Wextra)
+endif()
+
+# ctest runs the suite when it has been downloaded (tests/fetch_sst.py).
+enable_testing()
+set(SST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../tests/sst/v2" CACHE PATH "SingleStepTests 8088 v2 folder")
+if(EXISTS "${SST_DIR}/metadata.json")
+    add_test(NAME sst_8088 COMMAND sst_runner "${SST_DIR}")
+else()
+    message(STATUS "SingleStepTests not found in ${SST_DIR}: run tests/fetch_sst.py, then re-run cmake")
+endif()
