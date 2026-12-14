@@ -139,8 +139,10 @@ int  pc_insert_floppy(pc_t *pc, int drive, uint32_t bytes, int write_protected);
  * early (returning less) if pc->error gets set. */
 uint32_t pc_run(pc_t *pc, uint32_t clocks);
 
-/* Queue an XT (set 1) scancode: make code, or make | 0x80 for break. */
+/* Queue an XT (set 1) scancode: make code, or make | 0x80 for break. A full
+ * queue drops it; pc_key_room() says how many more fit. */
 void pc_key(pc_t *pc, uint8_t scancode);
+int  pc_key_room(const pc_t *pc);
 
 /* CGA status, for renderers: text columns (40/80) or 0 in graphics modes,
  * start address of the visible page and cursor position (word offsets in

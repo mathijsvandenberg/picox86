@@ -1,17 +1,20 @@
-# picox86: portable core, PC build and tests
+# picox86: portable core, PC build, Pico firmware and tests
 
 The x86 core (`cpu/`) and the PC/XT machine around it (`machine/`) are plain
 C11 with no Pico SDK dependency. They are developed and tested on a PC first;
-the firmware builds the same sources.
+the firmware runs the same sources on the Pico and Pico 2.
 
 ```
 cpu/        8086/8088 core with an optional 80186 mode (i8086.h / i8086.c)
 machine/    PC/XT: 8259 PIC, 8253 PIT, 8237 DMA, 8255 PPI + keyboard,
-            CGA registers, 765 floppy controller (pc.h is the API)
-host/       PC programs: pcemu (runs the machine), sst_runner (CPU tests)
+            CGA registers, 765 floppy controller (pc.h is the API);
+            term.c turns serial terminal input into keystrokes
+host/       PC programs: pcemu (runs the machine), sst_runner (CPU tests),
+            cga_test and term_test (the firmware's screen and keyboard)
 tests/      fetch_sst.py / fetch_186.py download the CPU test vectors
 tools/      fetch_sw.py downloads GLaBIOS and FreeDOS into sw/
-picox86/    Pico firmware (DVI output; still the old core for now)
+picox86/    Pico firmware: firmware.c (the PC on core 0), cga_render.c
+            (its screen as DVI on core 1), libdvi (PicoDVI)
 build.ps1   builds everything on Windows; build.sh on Linux/macOS
 ```
 
@@ -32,6 +35,45 @@ PATH and downloads the SDK once into `.deps/`.
 
 By hand, the PC tools are `cmake -S host -B host/build` then
 `cmake --build host/build --config Release`.
+
+## Run it on a Pico
+
+`build.ps1` (or `build.sh`) makes `picox86/build-pico2/picox86.uf2`; with
+`-Board pico` (`./build.sh pico`) or `-Board all` also the RP2040 version in
+`picox86/build-pico/`. The BIOS (GLaBIOS 8X) and a floppy (FreeDOS 1.4,
+720K) are built into the UF2; the build downloads them with
+`tools/fetch_sw.py` if `sw/` is empty. Hold BOOTSEL while plugging the Pico
+in and copy the UF2 onto the drive that appears.
+
+- **Screen**: DVI 640x480 at 60 Hz. CGA text in 80 and 40 columns with the
+  16 colours, blinking and the cursor, and both CGA graphics modes (320x200
+  in 4 colours, 640x200 mono). The default pin layout is this project's
+  board: TMDS pairs on GPIO 20/21, 18/19, 16/17 and the clock on 10/11.
+  Other boards: `-DPICOX86_DVI_CONFIG=pico_sock_cfg` (Pico DVI Sock),
+  `pimoroni_demo_hdmi_cfg`, ... (see `picox86/common_dvi_pin_configs.h`).
+- **Keyboard**: a serial terminal (PuTTY, Windows Terminal, minicom) on the
+  Pico's USB serial port, or on UART0 (GPIO 0 TX, GPIO 1 RX, 115200 baud).
+  Letters, Ctrl and Alt combinations, arrows, Home/End/PgUp/PgDn,
+  Insert/Delete and F1-F12 arrive as XT keystrokes. **Ctrl-]** and a letter
+  talk to the firmware: `d` prints the text screen on the terminal, `r`
+  resets the PC, `t` toggles turbo, `s` reports emulated speed and RAM.
+- **RAM**: what is free after the firmware, in 16 KB steps: 448 KB on a
+  Pico 2, 192 KB on a Pico. FreeDOS boots on both, but its installer floppy
+  uses 141 KB of it, so on a Pico only ~50 KB is left for programs.
+- **Floppy**: write-protected, as it lives in flash. With
+  `-DPICOX86_FLOPPY_WRITES=ON` writes are saved into the flash copy
+  (not yet tried on hardware). Another image: `-DPICOX86_FLOPPY=path`
+  (720K and 1.44M fit; empty for no disk).
+- **Other options**: `-DPICOX86_CPU=8088` (default 186),
+  `-DPICOX86_SPEAKER_PIN=n` puts the PC speaker on a GPIO as a square wave.
+- The LED shows the floppy motor. If the CPU meets an instruction it does not
+  know, the bottom line of the screen says where.
+
+`cga_test` checks the screen code on a PC: it runs `cga_render.c` with a C
+model of the TMDS encoder in every mode and compares pixels with a CGA's.
+`pcemu --png FILE` saves the same picture after a headless run, which shows
+what the Pico would put on the monitor. `term_test` checks the keyboard
+translation.
 
 ## Run DOS on the PC: pcemu
 
@@ -54,7 +96,8 @@ pcemu --bios ... --fda ... --headless 480 --keys-at 120 --keys "n\n\w300;ver\nme
 
 `--break SEG:OFF` stops at an address and prints the registers and the last
 32 instruction addresses; `--post` prints port 80h POST codes. The BIOS's
-`.lst` listings in `sw/glabios/` map addresses to its source.
+`.lst` listings in `sw/glabios/` map addresses to its source. To try the
+Pico's setup: `--cpu 186 --ram 192 --readonly --png screen.png`.
 
 ## CPU tests
 
@@ -73,7 +116,8 @@ host\build\Release\sst_runner --only 80.,F6. -n 10 tests\sst\v2
 Each file prints `passed/total ok|FAIL`. A failing test prints its bytes, the
 initial registers, and every register, flag (masked with the undefined flags
 from `metadata.json`) and memory byte that differs. After a download, re-run
-`cmake`; `ctest --test-dir host/build -C Release` then runs both suites.
+`cmake`; `ctest --test-dir host/build -C Release` then runs both suites, plus
+`cga_test` and `term_test` (which need no download).
 
 There is no published 80186 suite yet, so `fetch_186.py` converts the 80286
 real-mode suite's tests of the instructions the 186 added (PUSHA/POPA, BOUND,
@@ -87,5 +131,7 @@ dropping the few that depend on 286-only behaviour.
   Timing is an estimate (about 4 clocks per bus access), not cycle-exact.
 - Machine: GLaBIOS passes its POST with no errors; FreeDOS 1.4 boots from
   floppy to `A:\>`, as an 8088 or an 80186.
-- Not yet: hard disk, CGA graphics modes in pcemu, the speaker in pcemu, and
-  the Pico port of the machine (`picox86/` still runs the old core).
+- Pico firmware: builds for the Pico and Pico 2 and is checked on a PC
+  (screen pixels, keyboard, FreeDOS with 192 KB and a read-only floppy), but
+  has not run on hardware yet: its speed there is unknown (`Ctrl-] s`).
+- Not yet: hard disk, a USB keyboard, CGA graphics and the speaker in pcemu.

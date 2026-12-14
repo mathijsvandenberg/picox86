@@ -293,6 +293,13 @@ void pc_key(pc_t *pc, uint8_t scancode)
     pc_schedule(pc);
 }
 
+int pc_key_room(const pc_t *pc)
+{
+    const pc_kbd_t *k = &pc->kbd;
+    unsigned used = (unsigned)(k->qtail - k->qhead) % sizeof k->q;
+    return (int)(sizeof k->q - 1 - used);
+}
+
 static void kbd_deliver(pc_t *pc)
 {
     pc_kbd_t *k = &pc->kbd;

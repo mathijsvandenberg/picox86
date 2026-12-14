@@ -7,6 +7,7 @@
  *   --cpu 8088|186    CPU model (default 8088)
  *   --ram KB          conventional memory, 64-640 (default 640)
  *   --write           save floppy writes back to the image files on exit
+ *   --readonly        insert the floppies write-protected
  *   --headless SECS   run SECS of emulated time as fast as possible, print the
  *                     text screen, exit (also the only mode off Windows)
  *   --keys TEXT       type TEXT on the emulated keyboard; \n Enter, \e Esc,
@@ -16,6 +17,8 @@
  *   --post            print POST codes (port 80h)
  *   --trace           on a CPU error, print the last 32 instruction addresses
  *   --break SEG:OFF   stop when CS:IP reaches SEG:OFF (implies --trace)
+ *   --png FILE        headless: also save the screen as the Pico would show
+ *                     it over DVI (picox86/cga_render.c), as a PNG
  *
  * Interactive mode (Windows console): the CGA text screen is drawn in the
  * console, keys go to the emulated keyboard, F12 quits.
@@ -24,6 +27,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "pc.h"
+#include "term.h"
+#include "screenshot.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -110,38 +115,14 @@ static uint8_t *load_file(const char *path, uint32_t *size)
     return data;
 }
 
-/* ---- typing: ASCII to XT scancodes (US layout) ------------------------------------ */
-
-static uint16_t ascii_scan[128]; /* scancode, | 0x100 if Shift is needed */
-
-static void init_ascii_scan(void)
-{
-    static const struct { const char *lo, *hi; uint8_t first; } rows[] = {
-        {"1234567890-=", "!@#$%^&*()_+", 0x02},
-        {"qwertyuiop[]", "QWERTYUIOP{}", 0x10},
-        {"asdfghjkl;'`", "ASDFGHJKL:\"~", 0x1E},
-        {"\\zxcvbnm,./", "|ZXCVBNM<>?", 0x2B},
-    };
-    unsigned r, i;
-    for (r = 0; r < sizeof rows / sizeof rows[0]; r++)
-        for (i = 0; rows[r].lo[i]; i++) {
-            ascii_scan[(unsigned char)rows[r].lo[i]] = (uint16_t)(rows[r].first + i);
-            ascii_scan[(unsigned char)rows[r].hi[i]] = (uint16_t)(0x100 | (rows[r].first + i));
-        }
-    ascii_scan[' '] = 0x39;
-    ascii_scan['\n'] = ascii_scan['\r'] = 0x1C;
-    ascii_scan['\t'] = 0x0F;
-    ascii_scan['\b'] = 0x0E;
-    ascii_scan[0x1B] = 0x01;
-}
+/* ---- typing --------------------------------------------------------------------- */
 
 /* Feed the next character of *keys when the keyboard has drained. */
 static void type_keys(pc_t *pc, const char **keys)
 {
     static uint64_t wait_until;
     const char *k = *keys;
-    unsigned ch;
-    uint16_t sc;
+    unsigned ch, key;
 
     if (!k || !*k || pc->kbd.qhead != pc->kbd.qtail || pc->kbd.full || pc->cycles < wait_until)
         return;
@@ -163,73 +144,32 @@ static void type_keys(pc_t *pc, const char **keys)
         }
     }
     *keys = k;
-    sc = ch < 128 ? ascii_scan[ch] : 0;
-    if (!sc)
-        return;
-    if (sc & 0x100)
-        pc_key(pc, 0x2A);              /* left Shift down */
-    pc_key(pc, (uint8_t)sc);
-    pc_key(pc, (uint8_t)(sc | 0x80));
-    if (sc & 0x100)
-        pc_key(pc, 0xAA);              /* left Shift up */
+    key = pc_ascii_key(ch);
+    if (key)
+        pc_type(pc, (uint8_t)key, key >> 8);
 }
 
 /* ---- screen ---------------------------------------------------------------- */
 
-static const uint16_t cp437[256] = {
-    0x0020, 0x263A, 0x263B, 0x2665, 0x2666, 0x2663, 0x2660, 0x2022, 0x25D8, 0x25CB, 0x25D9, 0x2642, 0x2640, 0x266A, 0x266B, 0x263C,
-    0x25BA, 0x25C4, 0x2195, 0x203C, 0x00B6, 0x00A7, 0x25AC, 0x21A8, 0x2191, 0x2193, 0x2192, 0x2190, 0x221F, 0x2194, 0x25B2, 0x25BC,
-    0x0020, 0x0021, 0x0022, 0x0023, 0x0024, 0x0025, 0x0026, 0x0027, 0x0028, 0x0029, 0x002A, 0x002B, 0x002C, 0x002D, 0x002E, 0x002F,
-    0x0030, 0x0031, 0x0032, 0x0033, 0x0034, 0x0035, 0x0036, 0x0037, 0x0038, 0x0039, 0x003A, 0x003B, 0x003C, 0x003D, 0x003E, 0x003F,
-    0x0040, 0x0041, 0x0042, 0x0043, 0x0044, 0x0045, 0x0046, 0x0047, 0x0048, 0x0049, 0x004A, 0x004B, 0x004C, 0x004D, 0x004E, 0x004F,
-    0x0050, 0x0051, 0x0052, 0x0053, 0x0054, 0x0055, 0x0056, 0x0057, 0x0058, 0x0059, 0x005A, 0x005B, 0x005C, 0x005D, 0x005E, 0x005F,
-    0x0060, 0x0061, 0x0062, 0x0063, 0x0064, 0x0065, 0x0066, 0x0067, 0x0068, 0x0069, 0x006A, 0x006B, 0x006C, 0x006D, 0x006E, 0x006F,
-    0x0070, 0x0071, 0x0072, 0x0073, 0x0074, 0x0075, 0x0076, 0x0077, 0x0078, 0x0079, 0x007A, 0x007B, 0x007C, 0x007D, 0x007E, 0x2302,
-    0x00C7, 0x00FC, 0x00E9, 0x00E2, 0x00E4, 0x00E0, 0x00E5, 0x00E7, 0x00EA, 0x00EB, 0x00E8, 0x00EF, 0x00EE, 0x00EC, 0x00C4, 0x00C5,
-    0x00C9, 0x00E6, 0x00C6, 0x00F4, 0x00F6, 0x00F2, 0x00FB, 0x00F9, 0x00FF, 0x00D6, 0x00DC, 0x00A2, 0x00A3, 0x00A5, 0x20A7, 0x0192,
-    0x00E1, 0x00ED, 0x00F3, 0x00FA, 0x00F1, 0x00D1, 0x00AA, 0x00BA, 0x00BF, 0x2310, 0x00AC, 0x00BD, 0x00BC, 0x00A1, 0x00AB, 0x00BB,
-    0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556, 0x2555, 0x2563, 0x2551, 0x2557, 0x255D, 0x255C, 0x255B, 0x2510,
-    0x2514, 0x2534, 0x252C, 0x251C, 0x2500, 0x253C, 0x255E, 0x255F, 0x255A, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256C, 0x2567,
-    0x2568, 0x2564, 0x2565, 0x2559, 0x2558, 0x2552, 0x2553, 0x256B, 0x256A, 0x2518, 0x250C, 0x2588, 0x2584, 0x258C, 0x2590, 0x2580,
-    0x03B1, 0x00DF, 0x0393, 0x03C0, 0x03A3, 0x03C3, 0x00B5, 0x03C4, 0x03A6, 0x0398, 0x03A9, 0x03B4, 0x221E, 0x03C6, 0x03B5, 0x2229,
-    0x2261, 0x00B1, 0x2265, 0x2264, 0x2320, 0x2321, 0x00F7, 0x2248, 0x00B0, 0x2219, 0x00B7, 0x221A, 0x207F, 0x00B2, 0x25A0, 0x00A0,
-};
-
-static void put_utf8(FILE *f, unsigned u)
+static void print_row(void *ctx, const char *s)
 {
-    if (u < 0x80) {
-        fputc((int)u, f);
-    } else if (u < 0x800) {
-        fputc((int)(0xC0 | (u >> 6)), f);
-        fputc((int)(0x80 | (u & 0x3F)), f);
-    } else {
-        fputc((int)(0xE0 | (u >> 12)), f);
-        fputc((int)(0x80 | ((u >> 6) & 0x3F)), f);
-        fputc((int)(0x80 | (u & 0x3F)), f);
-    }
+    fputs(s, (FILE *)ctx);
 }
 
 /* Print the text screen as UTF-8, trailing blanks trimmed. */
 static void dump_screen(const pc_t *pc, FILE *f)
 {
-    int cols = pc_cga_columns(pc), x, y;
-    uint16_t start = pc_cga_start(pc);
+    pc_term_dump(pc, print_row, f, "\n");
+}
 
-    if (!cols) {
-        fprintf(f, "(CGA is in a graphics mode)\n");
-        return;
-    }
-    for (y = 0; y < 25; y++) {
-        int last = -1;
-        for (x = 0; x < cols; x++) {
-            uint8_t ch = pc->vram[((start + y * cols + x) * 2) & 0x3FFF];
-            if (ch != 0 && ch != 0x20 && ch != 0xFF)
-                last = x;
-        }
-        for (x = 0; x <= last; x++)
-            put_utf8(f, cp437[pc->vram[((start + y * cols + x) * 2) & 0x3FFF]]);
-        fputc('\n', f);
-    }
+/* Save the picture the Pico would send over DVI. */
+static int save_png(const pc_t *pc, const char *path)
+{
+    static cga_render_t r;
+    static uint8_t rgb[SHOT_W * SHOT_H * 3];
+    shot_init(&r);
+    shot_frame(&r, pc, rgb);
+    return shot_write_png(path, rgb, SHOT_W, SHOT_H);
 }
 
 #ifdef _WIN32
@@ -284,7 +224,7 @@ static void con_draw(const pc_t *pc)
             {
                 unsigned off = ((start + y * cols + x) * 2u) & 0x3FFFu;
                 uint8_t a = pc->vram[off + 1];
-                c->Char.UnicodeChar = (WCHAR)cp437[pc->vram[off]];
+                c->Char.UnicodeChar = (WCHAR)pc_cp437[pc->vram[off]];
                 /* CGA and console attributes share the IRGB layout; the
                  * blink bit shows as a bright background */
                 c->Attributes = a;
@@ -375,8 +315,8 @@ static void usage(void)
 {
     fprintf(stderr,
             "usage: pcemu --bios ROM [--fda IMG] [--fdb IMG] [--cpu 8088|186] [--ram KB]\n"
-            "             [--write] [--headless SECS] [--keys TEXT] [--keys-at SECS]\n"
-            "             [--turbo] [--post] [--trace]\n");
+            "             [--write] [--readonly] [--headless SECS] [--keys TEXT]\n"
+            "             [--keys-at SECS] [--png FILE] [--turbo] [--post] [--trace]\n");
     exit(2);
 }
 
@@ -385,9 +325,9 @@ int main(int argc, char **argv)
     static pc_t pc;
     static host_t host;
     static uint8_t ram[640 * 1024];
-    const char *bios_path = NULL, *keys = NULL;
+    const char *bios_path = NULL, *keys = NULL, *png = NULL;
     double headless = -1, keys_at = 0;
-    int i, model = I8086_MODEL_8088, turbo = 0, write_back = 0, rc = 0;
+    int i, model = I8086_MODEL_8088, turbo = 0, write_back = 0, readonly = 0, rc = 0;
     uint32_t ram_kb = 640, bios_size = 0;
     uint8_t *bios;
     pc_host_t hc;
@@ -405,6 +345,8 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--keys-at") && v) { keys_at = atof(v); i++; }
         else if (!strcmp(a, "--turbo")) turbo = 1;
         else if (!strcmp(a, "--write")) write_back = 1;
+        else if (!strcmp(a, "--readonly")) readonly = 1;
+        else if (!strcmp(a, "--png") && v) { png = v; i++; }
         else if (!strcmp(a, "--post")) host.post = 1;
         else if (!strcmp(a, "--trace")) host.trace = 1;
         else if (!strcmp(a, "--break") && v) {
@@ -437,12 +379,11 @@ int main(int argc, char **argv)
         if (!im->path)
             continue;
         im->data = load_file(im->path, &im->size);
-        if (!im->data || pc_insert_floppy(&pc, i, im->size, 0)) {
+        if (!im->data || pc_insert_floppy(&pc, i, im->size, readonly)) {
             fprintf(stderr, "%s: cannot load, or not a floppy image size\n", im->path);
             return 2;
         }
     }
-    init_ascii_scan();
 
 #ifdef _WIN32
     if (headless < 0) {
@@ -458,6 +399,10 @@ int main(int argc, char **argv)
             pc_run(&pc, PC_CPU_HZ / 100);
         }
         dump_screen(&pc, stdout);
+        if (png && save_png(&pc, png)) {
+            fprintf(stderr, "%s: cannot write\n", png);
+            rc = 1;
+        }
         printf("-- %.2f s emulated, CS:IP %04X:%04X\n", (double)pc.cycles / PC_CPU_HZ,
                pc.cpu.s[SEG_CS], pc.cpu.ip);
     }

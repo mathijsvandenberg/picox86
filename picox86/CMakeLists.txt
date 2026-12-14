@@ -56,38 +56,107 @@ add_subdirectory(../machine machine)
 target_compile_options(i8086 PRIVATE -Wall -Wextra)
 target_compile_options(machine PRIVATE -Wall -Wextra)
 
-# Add executable. Default name is the project name, version 0.1
+# ---- what the PC runs, and how the board is wired ---------------------------
+#
+# Set with -D on the cmake command line (or in build.ps1/build.sh's cache):
+#   PICOX86_BIOS           BIOS ROM built into the firmware
+#   PICOX86_FLOPPY         floppy image for drive A: (720K or 1.44M fit; empty: none)
+#   PICOX86_CPU            8088 or 186
+#   PICOX86_DVI_CONFIG     DVI pin layout, a name from common_dvi_pin_configs.h
+#                          (picodvi_picox86, pico_sock_cfg, pimoroni_demo_hdmi_cfg, ...)
+#   PICOX86_SPEAKER_PIN    GPIO for the PC speaker as a PWM square wave, -1: none
+#   PICOX86_FLOPPY_WRITES  save floppy writes in flash (else the disk is
+#                          write-protected); not yet tried on hardware
+get_filename_component(PICOX86_SW ${CMAKE_CURRENT_LIST_DIR}/../sw ABSOLUTE)
+set(PICOX86_BIOS "${PICOX86_SW}/glabios/GLABIOS_0.4.2_8X.ROM" CACHE FILEPATH "BIOS ROM built into the firmware")
+set(PICOX86_FLOPPY "${PICOX86_SW}/freedos/720k/x86BOOT.img" CACHE FILEPATH "Floppy image for drive A:, empty for none")
+set(PICOX86_CPU 186 CACHE STRING "Emulated CPU: 8088 or 186")
+set_property(CACHE PICOX86_CPU PROPERTY STRINGS 8088 186)
+set(PICOX86_DVI_CONFIG picodvi_picox86 CACHE STRING "DVI pin layout from common_dvi_pin_configs.h")
+set(PICOX86_SPEAKER_PIN -1 CACHE STRING "GPIO for the PC speaker, -1 for none")
+option(PICOX86_FLOPPY_WRITES "Save floppy writes in flash" OFF)
+
+# GLaBIOS and FreeDOS are not in the repository (GPL); tools/fetch_sw.py
+# downloads them into sw/, checked against pinned hashes. Run it if needed.
+if(NOT EXISTS "${PICOX86_BIOS}" OR (PICOX86_FLOPPY AND NOT EXISTS "${PICOX86_FLOPPY}"))
+	find_package(Python3 COMPONENTS Interpreter)
+	if(Python3_FOUND)
+		message(STATUS "picox86: downloading GLaBIOS and FreeDOS into sw/ (tools/fetch_sw.py)")
+		execute_process(COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_LIST_DIR}/../tools/fetch_sw.py)
+	endif()
+endif()
+if(NOT EXISTS "${PICOX86_BIOS}")
+	message(FATAL_ERROR "picox86: no BIOS at ${PICOX86_BIOS}. Run: python tools/fetch_sw.py (or set PICOX86_BIOS)")
+endif()
+if(PICOX86_FLOPPY AND NOT EXISTS "${PICOX86_FLOPPY}")
+	message(FATAL_ERROR "picox86: no floppy image at ${PICOX86_FLOPPY}. Run: python tools/fetch_sw.py (or set PICOX86_FLOPPY)")
+endif()
+
+file(TO_CMAKE_PATH "${PICOX86_BIOS}" PICOX86_BIOS_FILE)
+if(PICOX86_FLOPPY)
+	file(TO_CMAKE_PATH "${PICOX86_FLOPPY}" floppy_file)
+	set(PICOX86_FLOPPY_INCBIN ".incbin \"${floppy_file}\"")
+else()
+	set(PICOX86_FLOPPY_INCBIN "")
+endif()
+configure_file(blobs.S.in ${CMAKE_CURRENT_BINARY_DIR}/blobs.S @ONLY)
+set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/blobs.S PROPERTIES
+	OBJECT_DEPENDS "${PICOX86_BIOS};${PICOX86_FLOPPY}")
+
+if(PICOX86_CPU STREQUAL "8088")
+	set(picox86_cpu_model I8086_MODEL_8088)
+else()
+	set(picox86_cpu_model I8086_MODEL_80186)
+endif()
+
+# ---- the firmware -------------------------------------------------------------
+#
+# firmware.c runs the PC on core 0; cga_render.c draws it on core 1 with the
+# font encoder from PicoDVI's colour terminal. (main.c, cpux86.c and
+# spiflash.c are the earlier emulator, no longer built.)
 add_executable(picox86
-	main.c
-	spiflash.c
-	cpux86.c
+	firmware.c
+	cga_render.c
 	tmds_encode_font_2bpp.S
-	tmds_encode_font_2bpp.h
+	${CMAKE_CURRENT_BINARY_DIR}/blobs.S
+	)
+target_include_directories(picox86 PRIVATE ${CMAKE_CURRENT_LIST_DIR})
+set_source_files_properties(firmware.c PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
+# Core 1 must not reach flash: keep GCC from turning copy loops into memcpy.
+set_source_files_properties(cga_render.c PROPERTIES
+	COMPILE_OPTIONS "-Wall;-Wextra;-fno-tree-loop-distribute-patterns")
+
+target_compile_definitions(picox86 PRIVATE
+	PICOX86_FIRMWARE=1
+	PICOX86_CPU_MODEL=${picox86_cpu_model}
+	PICOX86_SPEAKER_PIN=${PICOX86_SPEAKER_PIN}
+	PICOX86_FLOPPY_WRITES=$<BOOL:${PICOX86_FLOPPY_WRITES}>
+	DVI_DEFAULT_SERIAL_CONFIG=${PICOX86_DVI_CONFIG}
+	# full-resolution scanlines, encoded one by one
+	DVI_VERTICAL_REPEAT=1
+	# core 1 needs little stack; scratch X also holds the TMDS tables
+	PICO_CORE1_STACK_SIZE=0x400
+	# firmware.c sizes the PC's RAM by trying malloc
+	PICO_MALLOC_PANIC=0
 	)
 
-# TODO this should work ok with DVI_N_TMDS_BUFFERS=2 (perhaps need to
-# rearrange some pushes/pops) and also as we are monochrome the buffers are 3x
-# as big as they need to be 
-#target_compile_definitions(picox86 PRIVATE DVI_VERTICAL_REPEAT=1 DVI_N_TMDS_BUFFERS=3 DVI_MONOCHROME_TMDS)
-target_compile_definitions(picox86 PRIVATE DVI_VERTICAL_REPEAT=1)
-
-# We have a lot in SRAM4 (particularly TMDS LUT) but don't need much stack on
-# core 1. Probably even 256 bytes would be fine.
-target_compile_definitions(picox86 PRIVATE PICO_CORE1_STACK_SIZE=0x200)
-
-
-# pull in common dependencies
 target_link_libraries(picox86
 	pico_stdlib
-	hardware_adc
-	hardware_spi
-	hardware_dma
-	hardware_sync
 	pico_multicore
+	hardware_dma
+	hardware_flash
+	hardware_pwm
+	hardware_sync
 	libdvi
 	machine)
 
-# create map/bin/hex file etc.
-pico_add_extra_outputs(picox86)
+# Keyboard and console: USB serial, and UART0 on GPIO 0/1
+pico_enable_stdio_usb(picox86 1)
+pico_enable_stdio_uart(picox86 1)
 
-# add url via pico_set_program_url
+pico_set_program_name(picox86 "picox86")
+pico_set_program_description(picox86 "IBM PC/XT emulator with DVI output")
+pico_set_program_url(picox86 "https://github.com/mathijsvandenberg/picox86")
+
+# create map/bin/hex/uf2 files
+pico_add_extra_outputs(picox86)

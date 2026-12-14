@@ -45,12 +45,14 @@ Hardware used on bottom of PCB:
 Building and running (2026 rewrite)
 -----------------------------------
 
-The emulator was restarted on a new, tested core: `cpu/` is a portable 8086/8088 (+ optional 80186) that passes the SingleStepTests suites, and `machine/` is a PC/XT around it that boots GLaBIOS and FreeDOS. Both build on a PC and in the firmware.
+The emulator was restarted on a new, tested core: `cpu/` is a portable 8086/8088 (+ optional 80186) that passes the SingleStepTests suites, and `machine/` is a PC/XT around it that boots GLaBIOS and FreeDOS. The firmware runs it on core 0 and draws its CGA screen over DVI on core 1; the same code runs on a PC as `pcemu`.
 
 ```
 .\build.ps1                  # Windows: PC tools + Pico 2 firmware  (./build.sh elsewhere)
-python tools/fetch_sw.py     # GLaBIOS + FreeDOS into sw/
+                             # -> picox86\build-pico2\picox86.uf2, BIOS and FreeDOS floppy built in
 host\build\Release\pcemu --bios sw\glabios\GLABIOS_0.4.2_8X.ROM --fda sw\freedos\720k\x86BOOT.img
 ```
+
+On the Pico, type in a serial terminal (USB or UART0); Ctrl-] then `d`/`r`/`t`/`s` dumps the screen, resets, toggles turbo, reports speed.
 
 The only setup needed is the Raspberry Pi Pico VS Code extension (installed once) and, for the PC tools, Visual Studio with C++. Details: [host/README.md](host/README.md).
