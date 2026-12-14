@@ -8,6 +8,13 @@
  * state (pc->vram, pc->cga). The same code runs on a PC (host/pcemu.c) and on
  * the RP2040/RP2350.
  *
+ * Time: pc->cycles counts clocks of a real XT's 4.77 MHz CPU, and every chip
+ * is timed in those, so the 8253 always runs at 1.19 MHz. The emulated CPU
+ * can be clocked faster (pc_set_cpu_hz, like a turbo XT): each instruction
+ * then takes proportionally less of that time. Like many turbo XTs, the
+ * BIOS self-test still runs at 4.77 MHz, because BIOSes time some hardware
+ * checks with CPU loops (GLaBIOS's DMA check fails above ~15 MHz with 416 KB).
+ *
  * Memory map:  00000-(RAM)   conventional RAM, supplied by the platform
  *              B8000-BFFFF   CGA 16 KB video RAM (mirrored at BC000)
  *              (1M - size)   BIOS ROM, e.g. GLaBIOS (8 KB at FE000)
@@ -110,8 +117,17 @@ typedef struct pc {
     uint32_t    bios_size;
     uint8_t     vram[16384];
 
-    uint64_t    cycles;        /* emulated CPU clocks since power-on */
+    uint64_t    cycles;        /* emulated time since power-on, in 4.77 MHz clocks */
     uint64_t    next_event;    /* when a chip next needs attention */
+    uint64_t    cpu_clocks;    /* clocks the CPU has executed (halted time excluded) */
+    uint64_t    idle;          /* emulated time the CPU spent halted */
+    uint32_t    cpu_hz;        /* the CPU's clock right now */
+    uint32_t    turbo_hz;      /* its clock outside the BIOS self-test */
+    uint32_t    clk_step;      /* time per CPU clock, 16.16 fixed point */
+    uint32_t    clk_frac;      /* fraction of a time clock carried over */
+    uint8_t     slow_post;     /* run the self-test at 4.77 MHz (default 1) */
+    uint8_t     posting;       /* in the self-test: from F000:E05B to 0000:7C00 */
+    uint16_t    watch_cs, watch_ip; /* the address that ends that state */
     uint8_t     switches;      /* SW1 DIP switches = BIOS equipment byte */
     uint8_t     nmi_mask;
     int         error;         /* set when the CPU hits an unimplemented opcode */
@@ -135,8 +151,17 @@ void pc_reset(pc_t *pc);
  * is not a known floppy format. */
 int  pc_insert_floppy(pc_t *pc, int drive, uint32_t bytes, int write_protected);
 
-/* Run at least `clocks` CPU clocks. Returns the number actually run; stops
- * early (returning less) if pc->error gets set. */
+/* Clock the CPU at hz (1 MHz and up; 0 = PC_CPU_HZ). The rest of the
+ * machine keeps the speed of a real XT. Kept across pc_reset(). With
+ * pc->slow_post set (the default) the BIOS self-test runs at 4.77 MHz: hz
+ * takes effect when the boot sector starts at 0000:7C00, and the CPU drops
+ * back to 4.77 when the BIOS restarts at its self-test entry F000:E05B
+ * (reset, Ctrl-Alt-Del). pc->cpu_hz is the clock in use. */
+void pc_set_cpu_hz(pc_t *pc, uint32_t hz);
+
+/* Run at least `clocks` of emulated time (4.77 MHz clocks, whatever the CPU
+ * clock). Returns the time actually run; stops early (returning less) if
+ * pc->error gets set. */
 uint32_t pc_run(pc_t *pc, uint32_t clocks);
 
 /* Queue an XT (set 1) scancode: make code, or make | 0x80 for break. A full

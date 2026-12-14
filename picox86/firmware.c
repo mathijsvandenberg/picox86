@@ -1,16 +1,20 @@
 /*
  * firmware.c - picox86 on the Raspberry Pi Pico (RP2040) and Pico 2 (RP2350).
  *
- * Core 0 runs the PC/XT of machine/ at 4.77 MHz, paced against the
- * microsecond timer. Core 1 draws its CGA as 640x480 DVI (cga_render.c on
- * PicoDVI's libdvi). The BIOS and a floppy image are built into the firmware
- * (blobs.S), so the whole PC is one UF2 file.
+ * Core 0 runs the PC/XT of machine/ in real time, paced against the
+ * microsecond timer, with the CPU at 4.77, 8, 10 or 16 MHz or as fast as
+ * the chip manages ("max"); the timer chip always keeps a real XT's rate,
+ * and the BIOS self-test runs at 4.77 (see pc_set_cpu_hz).
+ * The instruction loop and a copy of the BIOS are in RAM, as code and data
+ * read from flash wait on its cache. Core 1 draws its CGA as 640x480 DVI
+ * (cga_render.c on PicoDVI's libdvi). The BIOS and a floppy image are built
+ * into the firmware (blobs.S), so the whole PC is one UF2 file.
  *
  * Keyboard: type in a serial terminal on USB (with PICOX86_STDIO_UART also
  * on UART0: GPIO 0 TX, GPIO 1 RX, 115200 baud). Ctrl-] followed by a letter
  * talks to the firmware instead of the PC: d dumps the text screen, r resets
- * the PC, t toggles turbo (run as fast as possible), s reports speed and
- * memory.
+ * the PC, t steps the CPU clock (4.77, 8, 10, 16 MHz, max), s reports speed
+ * and memory.
  *
  * The LED lights while the floppy motor runs. Build options: see
  * CMakeLists.txt (PICOX86_*).
@@ -48,6 +52,9 @@
 #ifndef PICOX86_FLOPPY_WRITES
 #define PICOX86_FLOPPY_WRITES 0
 #endif
+#ifndef PICOX86_CPU_KHZ
+#define PICOX86_CPU_KHZ 0                   /* CPU clock at power-on, 0 = max */
+#endif
 
 #define VREG_VSEL     VREG_VOLTAGE_1_20     /* 252 MHz wants a little more */
 #define DVI_TIMING    dvi_timing_640x480p_60hz
@@ -55,6 +62,7 @@
 #define MAX_BEHIND_US 100000                /* then give up catching up */
 #define HEAP_RESERVE  (4 * 1024)            /* left free after the PC's RAM */
 #define ESC_IDLE_US   30000                 /* a lone Esc after this long */
+#define METER_US      20000                 /* max speed: measure over this much work */
 #define MENU_KEY      0x1D                  /* Ctrl-] */
 
 /* blobs.S */
@@ -72,8 +80,15 @@ static pc_term_t term;
 
 static uint32_t ram_kb;
 static uint32_t floppy_size;
-static int turbo;
 static uint8_t last_post;
+
+/* The CPU clocks Ctrl-] t steps through, in kHz; 0 = as fast as this chip
+ * keeps up with in real time. */
+static const uint32_t speeds_khz[] = {4773, 8000, 10000, 16000, 0};
+static uint32_t speed_khz = PICOX86_CPU_KHZ;
+static struct {
+    uint64_t clocks, us;                    /* CPU clocks run, time it took */
+} meter;
 
 /* ---- core 1: the screen ------------------------------------------------------ */
 
@@ -192,18 +207,42 @@ static struct {
     uint64_t t, cycles, busy;
 } rep;
 
+/* Max speed: set the CPU clock to what this chip just managed, less 10% for
+ * the rest of the loop and interrupts, so the PC keeps real time. */
+static void meter_add(uint64_t clocks, uint64_t us)
+{
+    meter.clocks += clocks;
+    meter.us += us;
+    if (meter.us < METER_US)
+        return;
+    pc_set_cpu_hz(&pc, (uint32_t)(meter.clocks * 1000000u / meter.us * 9u / 10u));
+    meter.clocks = meter.us = 0;
+}
+
+static void set_speed(uint32_t khz)
+{
+    speed_khz = khz;
+    meter.clocks = meter.us = 0;
+    pc_set_cpu_hz(&pc, khz ? (khz == 4773 ? PC_CPU_HZ : khz * 1000u) : PC_CPU_HZ);
+}
+
+static void print_mhz(uint32_t hz)
+{
+    printf("%lu.%02lu MHz", (unsigned long)(hz / 1000000u), (unsigned long)(hz / 10000u % 100u));
+}
+
 static void report(void)
 {
     uint64_t now = time_us_64(), dt = now - rep.t;
-    uint64_t clocks = pc.cycles - rep.cycles;
+    uint64_t real = (pc.cycles - rep.cycles) * 1000000u / PC_CPU_HZ;   /* emulated us */
     if (dt == 0)
         dt = 1;
-    printf("picox86: %lu KB RAM, %s, %s; %u.%02u MHz emulated (%u%% of 4.77), core 0 busy %u%%, POST %02X\n",
-           (unsigned long)ram_kb, PICOX86_CPU_MODEL == I8086_MODEL_80186 ? "80186" : "8088",
-           turbo ? "turbo" : "real time",
-           (unsigned)(clocks / dt), (unsigned)(clocks * 100 / dt % 100),
-           (unsigned)(clocks * 100 / ((uint64_t)PC_CPU_HZ * dt / 1000000u + 1)),
-           (unsigned)(rep.busy * 100 / dt), last_post);
+    printf("picox86: %lu KB RAM, %s at ", (unsigned long)ram_kb,
+           PICOX86_CPU_MODEL == I8086_MODEL_80186 ? "80186" : "8088");
+    print_mhz(pc.cpu_hz);
+    printf("%s, %u%% of real time, core 0 busy %u%%, POST %02X\n",
+           pc.cpu_hz != pc.turbo_hz ? " (BIOS self-test)" : speed_khz ? "" : " (max)",
+           (unsigned)(real * 100u / dt), (unsigned)(rep.busy * 100u / dt), last_post);
     rep.t = now;
     rep.cycles = pc.cycles;
     rep.busy = 0;
@@ -219,15 +258,25 @@ static void command(int c)
         printf("picox86: reset\n");
         pc_reset(&pc);
         break;
-    case 't': case 'T':
-        turbo = !turbo;
-        printf("picox86: turbo %s\n", turbo ? "on" : "off");
+    case 't': case 'T': {
+        unsigned i, n = sizeof speeds_khz / sizeof speeds_khz[0];
+        for (i = 0; i < n - 1 && speeds_khz[i] != speed_khz; i++)
+            ;
+        set_speed(speeds_khz[(i + 1) % n]);
+        if (speed_khz) {
+            printf("picox86: CPU clock ");
+            print_mhz(pc.turbo_hz);
+            printf("%s\n", pc.cpu_hz != pc.turbo_hz ? " once the BIOS self-test is done" : "");
+        } else {
+            printf("picox86: CPU clock max (Ctrl-] s shows it)\n");
+        }
         break;
+    }
     case 's': case 'S':
         report();
         break;
     default:
-        printf("picox86: Ctrl-] then d = dump screen, r = reset, t = turbo, s = speed\n");
+        printf("picox86: Ctrl-] then d = dump screen, r = reset, t = CPU clock, s = speed\n");
         break;
     }
 }
@@ -282,6 +331,7 @@ int main(void)
     pc_host_t host;
     uint8_t *ram;
     uint32_t ram_size, bios_size = (uint32_t)(picox86_bios_end - picox86_bios);
+    uint8_t *bios;
     uint64_t t0, c0;
 
     vreg_set_voltage(VREG_VSEL);
@@ -306,6 +356,9 @@ int main(void)
     dvi_init(&dvi0, next_striped_spin_lock_num(), next_striped_spin_lock_num());
     cga_render_init(&render, (const uint8_t *)VGA_ROM_F16, tmds_levels);
 
+    bios = malloc(bios_size);          /* the PC runs BIOS code a lot: not from flash */
+    if (bios)
+        memcpy(bios, picox86_bios, bios_size);
     ram = alloc_ram(&ram_size);
     ram_kb = ram_size / 1024u;
     memset(&host, 0, sizeof host);
@@ -313,7 +366,8 @@ int main(void)
     host.disk_write = disk_write;
     host.speaker = speaker;
     host.post_code = post_code;
-    pc_init(&pc, &host, ram, ram_size, picox86_bios, bios_size, PICOX86_CPU_MODEL);
+    pc_init(&pc, &host, ram, ram_size, bios ? bios : picox86_bios, bios_size, PICOX86_CPU_MODEL);
+    set_speed(speed_khz);
     floppy_size = (uint32_t)(picox86_floppy_end - picox86_floppy);
     if (floppy_size && pc_insert_floppy(&pc, 0, floppy_size, !PICOX86_FLOPPY_WRITES))
         floppy_size = 0;
@@ -321,8 +375,8 @@ int main(void)
     hw_set_bits(&bus_ctrl_hw->priority, BUSCTRL_BUS_PRIORITY_PROC1_BITS);
     multicore_launch_core1(core1_main);
 
-    printf("picox86: %lu KB RAM, BIOS %lu bytes, floppy %lu KB%s\n", (unsigned long)ram_kb,
-           (unsigned long)bios_size, (unsigned long)(floppy_size / 1024u),
+    printf("picox86: %lu KB RAM, BIOS %lu bytes, floppy %lu KB%s; Ctrl-] ? for commands\n",
+           (unsigned long)ram_kb, (unsigned long)bios_size, (unsigned long)(floppy_size / 1024u),
            PICOX86_FLOPPY_WRITES ? "" : " (write-protected)");
     if (!ram || !bios_size) {
         printf("picox86: no %s\n", ram ? "BIOS" : "RAM");
@@ -333,11 +387,15 @@ int main(void)
     t0 = rep.t = time_us_64();
     c0 = rep.cycles = 0;
     for (;;) {
-        uint64_t start = time_us_64(), due;
+        uint64_t start = time_us_64(), clocks = pc.cpu_clocks, ran, now, due;
 
         poll_input();
+        ran = time_us_64();
         pc_run(&pc, SLICE_CLKS);
-        rep.busy += time_us_64() - start;
+        now = time_us_64();
+        rep.busy += now - start;
+        if (!speed_khz)
+            meter_add(pc.cpu_clocks - clocks, now - ran);
 #ifdef PICO_DEFAULT_LED_PIN
         gpio_put(PICO_DEFAULT_LED_PIN, (pc.fdc.dor & 0x30) != 0);   /* motor A or B */
 #endif
@@ -351,11 +409,6 @@ int main(void)
                 poll_input();
                 sleep_ms(10);
             }
-            t0 = time_us_64();
-            c0 = pc.cycles;
-            continue;
-        }
-        if (turbo) {
             t0 = time_us_64();
             c0 = pc.cycles;
             continue;

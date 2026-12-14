@@ -55,6 +55,10 @@ add_subdirectory(../cpu cpu)
 add_subdirectory(../machine machine)
 target_compile_options(i8086 PRIVATE -Wall -Wextra)
 target_compile_options(machine PRIVATE -Wall -Wextra)
+# The code that runs for every instruction goes in RAM (copied there at boot,
+# like __not_in_flash_func): from flash it would wait on the flash cache.
+target_compile_definitions(i8086 PRIVATE "I8086_HOT_SECTION=\".time_critical.picox86\"")
+target_compile_definitions(machine PRIVATE "I8086_HOT_SECTION=\".time_critical.picox86\"")
 
 # ---- what the PC runs, and how the board is wired ---------------------------
 #
@@ -62,6 +66,8 @@ target_compile_options(machine PRIVATE -Wall -Wextra)
 #   PICOX86_BIOS           BIOS ROM built into the firmware
 #   PICOX86_FLOPPY         floppy image for drive A: (720K or 1.44M fit; empty: none)
 #   PICOX86_CPU            8088 or 186
+#   PICOX86_CPU_SPEED      CPU clock at power-on: 4.77, 8, 10, 16 (MHz) or max,
+#                          as fast as the chip keeps up with (Ctrl-] t steps it)
 #   PICOX86_DVI_CONFIG     DVI pin layout, a name from common_dvi_pin_configs.h
 #                          (picodvi_picox86, pico_sock_cfg, pimoroni_demo_hdmi_cfg, ...)
 #   PICOX86_SPEAKER_PIN    GPIO for the PC speaker as a PWM square wave, -1: none
@@ -75,6 +81,8 @@ set(PICOX86_BIOS "${PICOX86_SW}/glabios/GLABIOS_0.4.2_8X.ROM" CACHE FILEPATH "BI
 set(PICOX86_FLOPPY "${PICOX86_SW}/freedos/720k/x86BOOT.img" CACHE FILEPATH "Floppy image for drive A:, empty for none")
 set(PICOX86_CPU 186 CACHE STRING "Emulated CPU: 8088 or 186")
 set_property(CACHE PICOX86_CPU PROPERTY STRINGS 8088 186)
+set(PICOX86_CPU_SPEED max CACHE STRING "CPU clock at power-on: 4.77, 8, 10, 16 (MHz) or max")
+set_property(CACHE PICOX86_CPU_SPEED PROPERTY STRINGS 4.77 8 10 16 max)
 set(PICOX86_DVI_CONFIG picodvi_picox86 CACHE STRING "DVI pin layout from common_dvi_pin_configs.h")
 set(PICOX86_SPEAKER_PIN -1 CACHE STRING "GPIO for the PC speaker, -1 for none")
 option(PICOX86_FLOPPY_WRITES "Save floppy writes in flash" OFF)
@@ -112,6 +120,15 @@ if(PICOX86_CPU STREQUAL "8088")
 else()
 	set(picox86_cpu_model I8086_MODEL_80186)
 endif()
+if(PICOX86_CPU_SPEED STREQUAL "max")
+	set(picox86_cpu_khz 0)
+elseif(PICOX86_CPU_SPEED STREQUAL "4.77")
+	set(picox86_cpu_khz 4773)
+elseif(PICOX86_CPU_SPEED MATCHES "^[0-9]+$" AND PICOX86_CPU_SPEED GREATER 0)
+	math(EXPR picox86_cpu_khz "${PICOX86_CPU_SPEED} * 1000")
+else()
+	message(FATAL_ERROR "PICOX86_CPU_SPEED: 4.77, a whole number of MHz or max, not '${PICOX86_CPU_SPEED}'")
+endif()
 
 # ---- the firmware -------------------------------------------------------------
 #
@@ -133,6 +150,7 @@ set_source_files_properties(cga_render.c PROPERTIES
 target_compile_definitions(picox86 PRIVATE
 	PICOX86_FIRMWARE=1
 	PICOX86_CPU_MODEL=${picox86_cpu_model}
+	PICOX86_CPU_KHZ=${picox86_cpu_khz}
 	PICOX86_SPEAKER_PIN=${PICOX86_SPEAKER_PIN}
 	PICOX86_FLOPPY_WRITES=$<BOOL:${PICOX86_FLOPPY_WRITES}>
 	DVI_DEFAULT_SERIAL_CONFIG=${PICOX86_DVI_CONFIG}

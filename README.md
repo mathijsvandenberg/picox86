@@ -53,6 +53,6 @@ The emulator was restarted on a new, tested core: `cpu/` is a portable 8086/8088
 host\build\Release\pcemu --bios sw\glabios\GLABIOS_0.4.2_8X.ROM --fda sw\freedos\720k\x86BOOT.img
 ```
 
-On the Pico, type in a serial terminal on its USB port; Ctrl-] then `d`/`r`/`t`/`s` dumps the screen, resets, toggles turbo, reports speed.
+On the Pico, type in a serial terminal on its USB port; Ctrl-] then `d`/`r`/`t`/`s` dumps the screen, resets, steps the CPU clock (4.77/8/10/16 MHz/max), reports speed.
 
 The only setup needed is the Raspberry Pi Pico VS Code extension (installed once) and, for the PC tools, Visual Studio with C++. Details: [host/README.md](host/README.md).

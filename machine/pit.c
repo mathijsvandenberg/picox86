@@ -14,7 +14,7 @@
 #define NEVER UINT64_MAX
 
 /* The value a read of the counter returns. Mode 3 counts down by 2. */
-static uint16_t readback(const pc_pit_ch_t *c)
+static I8086_HOT uint16_t readback(const pc_pit_ch_t *c)
 {
     if (c->armed && c->mode == 3) {
         uint32_t half = (c->reload + 1) / 2;
@@ -25,7 +25,7 @@ static uint16_t readback(const pc_pit_ch_t *c)
 }
 
 /* Advance one counter by t ticks; returns the number of rising output edges. */
-static uint32_t advance(pc_pit_ch_t *c, uint64_t t)
+static I8086_HOT uint32_t advance(pc_pit_ch_t *c, uint64_t t)
 {
     uint64_t n = c->reload, e = 0;
 
@@ -72,7 +72,7 @@ static uint32_t advance(pc_pit_ch_t *c, uint64_t t)
     return (uint32_t)e;
 }
 
-static uint64_t ticks_to_edge(const pc_pit_ch_t *c)
+static I8086_HOT uint64_t ticks_to_edge(const pc_pit_ch_t *c)
 {
     if (!c->armed || !c->gate)
         return NEVER;
@@ -83,7 +83,7 @@ static uint64_t ticks_to_edge(const pc_pit_ch_t *c)
     }
 }
 
-void pit_sync(pc_t *pc)
+I8086_HOT void pit_sync(pc_t *pc)
 {
     uint64_t ticks = (pc->cycles - pc->pit.synced) / PC_CLKS_PER_TICK;
     uint32_t e;
@@ -99,13 +99,13 @@ void pit_sync(pc_t *pc)
     advance(&pc->pit.ch[2], ticks);
 }
 
-uint64_t pit_next_event(const pc_t *pc)
+I8086_HOT uint64_t pit_next_event(const pc_t *pc)
 {
     uint64_t t = ticks_to_edge(&pc->pit.ch[0]);
     return t == NEVER ? NEVER : pc->pit.synced + t * PC_CLKS_PER_TICK;
 }
 
-static void load(pc_t *pc, pc_pit_ch_t *c, uint32_t n)
+static I8086_HOT void load(pc_t *pc, pc_pit_ch_t *c, uint32_t n)
 {
     c->reload = n ? n : 0x10000;
     switch (c->mode) {
@@ -132,7 +132,7 @@ static void load(pc_t *pc, pc_pit_ch_t *c, uint32_t n)
         pc_speaker_update(pc);
 }
 
-uint8_t pit_read(pc_t *pc, uint16_t port)
+I8086_HOT uint8_t pit_read(pc_t *pc, uint16_t port)
 {
     pc_pit_ch_t *c;
     uint16_t v;
@@ -156,7 +156,7 @@ uint8_t pit_read(pc_t *pc, uint16_t port)
     return b;
 }
 
-void pit_write(pc_t *pc, uint16_t port, uint8_t v)
+I8086_HOT void pit_write(pc_t *pc, uint16_t port, uint8_t v)
 {
     pc_pit_ch_t *c;
 
@@ -203,7 +203,7 @@ void pit_write(pc_t *pc, uint16_t port, uint8_t v)
     pc_schedule(pc);
 }
 
-void pit_gate(pc_t *pc, int ch, int level)
+I8086_HOT void pit_gate(pc_t *pc, int ch, int level)
 {
     pc_pit_ch_t *c = &pc->pit.ch[ch];
 

@@ -6,12 +6,16 @@
  * Options:
  *   --cpu 8088|186    CPU model (default 8088)
  *   --ram KB          conventional memory, 64-640 (default 640)
+ *   --mhz N           CPU clock in MHz (default 4.77); the timer and the
+ *                     rest of the machine keep a real XT's speed
  *   --write           save floppy writes back to the image files on exit
  *   --readonly        insert the floppies write-protected
  *   --headless SECS   run SECS of emulated time as fast as possible, print the
- *                     text screen, exit (also the only mode off Windows)
+ *                     text screen and how fast this PC ran the CPU, exit
+ *                     (also the only mode off Windows)
  *   --keys TEXT       type TEXT on the emulated keyboard; \n Enter, \e Esc,
- *                     \t Tab, \b Backspace, \\ backslash, \wN; wait N seconds
+ *                     \t Tab, \b Backspace, \d Ctrl-Alt-Del, \\ backslash,
+ *                     \wN; wait N seconds
  *   --keys-at SECS    emulated time to start typing (default 0)
  *   --turbo           interactive: run as fast as possible, not at 4.77 MHz
  *   --post            print POST codes (port 80h)
@@ -26,6 +30,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "pc.h"
 #include "term.h"
 #include "screenshot.h"
@@ -132,6 +137,11 @@ static void type_keys(pc_t *pc, const char **keys)
         if (*k == ';')
             k++;
         *keys = k;
+        return;
+    }
+    if (ch == '\\' && *k == 'd') {         /* \d: Ctrl-Alt-Del */
+        *keys = k + 1;
+        pc_type(pc, 0x53, PC_CTRL | PC_ALT);
         return;
     }
     if (ch == '\\' && *k) {
@@ -314,7 +324,7 @@ static void run_interactive(pc_t *pc, int turbo, const char **keys, double keys_
 static void usage(void)
 {
     fprintf(stderr,
-            "usage: pcemu --bios ROM [--fda IMG] [--fdb IMG] [--cpu 8088|186] [--ram KB]\n"
+            "usage: pcemu --bios ROM [--fda IMG] [--fdb IMG] [--cpu 8088|186] [--ram KB] [--mhz N]\n"
             "             [--write] [--readonly] [--headless SECS] [--keys TEXT]\n"
             "             [--keys-at SECS] [--png FILE] [--turbo] [--post] [--trace]\n");
     exit(2);
@@ -326,7 +336,7 @@ int main(int argc, char **argv)
     static host_t host;
     static uint8_t ram[640 * 1024];
     const char *bios_path = NULL, *keys = NULL, *png = NULL;
-    double headless = -1, keys_at = 0;
+    double headless = -1, keys_at = 0, mhz = 0;
     int i, model = I8086_MODEL_8088, turbo = 0, write_back = 0, readonly = 0, rc = 0;
     uint32_t ram_kb = 640, bios_size = 0;
     uint8_t *bios;
@@ -340,6 +350,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--fdb") && v) { host.fd[1].path = v; i++; }
         else if (!strcmp(a, "--cpu") && v) { model = strstr(v, "186") || strstr(v, "188") ? I8086_MODEL_80186 : I8086_MODEL_8088; i++; }
         else if (!strcmp(a, "--ram") && v) { ram_kb = (uint32_t)atoi(v); i++; }
+        else if (!strcmp(a, "--mhz") && v) { mhz = atof(v); i++; }
         else if (!strcmp(a, "--headless") && v) { headless = atof(v); i++; }
         else if (!strcmp(a, "--keys") && v) { keys = v; i++; }
         else if (!strcmp(a, "--keys-at") && v) { keys_at = atof(v); i++; }
@@ -359,7 +370,7 @@ int main(int argc, char **argv)
         }
         else usage();
     }
-    if (!bios_path || ram_kb < 64 || ram_kb > 640)
+    if (!bios_path || ram_kb < 64 || ram_kb > 640 || (mhz != 0 && (mhz < 1 || mhz > 1000)))
         usage();
     bios = load_file(bios_path, &bios_size);
     if (!bios || bios_size > 65536) {
@@ -374,6 +385,7 @@ int main(int argc, char **argv)
     if (host.trace)
         hc.trace = trace;
     pc_init(&pc, &hc, ram, ram_kb * 1024u & ~0xFFFu, bios, bios_size, model);
+    pc_set_cpu_hz(&pc, (uint32_t)(mhz * 1e6));
     for (i = 0; i < PC_FLOPPIES; i++) {
         image_t *im = &host.fd[i];
         if (!im->path)
@@ -392,12 +404,15 @@ int main(int argc, char **argv)
 #endif
     {
         uint64_t end = (uint64_t)(headless < 0 ? 10.0 : headless) * PC_CPU_HZ;
+        clock_t t0 = clock();
+        double wall, busy;
         (void)turbo;
         while (pc.cycles < end && !pc.error) {
             if ((double)pc.cycles / PC_CPU_HZ >= keys_at)
                 type_keys(&pc, &keys);
             pc_run(&pc, PC_CPU_HZ / 100);
         }
+        wall = (double)(clock() - t0) / CLOCKS_PER_SEC;
         dump_screen(&pc, stdout);
         if (png && save_png(&pc, png)) {
             fprintf(stderr, "%s: cannot write\n", png);
@@ -405,6 +420,10 @@ int main(int argc, char **argv)
         }
         printf("-- %.2f s emulated, CS:IP %04X:%04X\n", (double)pc.cycles / PC_CPU_HZ,
                pc.cpu.s[SEG_CS], pc.cpu.ip);
+        /* CPU busy: the share of emulated time not spent halted */
+        busy = pc.cycles ? 1.0 - (double)pc.idle / (double)pc.cycles : 0;
+        printf("-- CPU %.2f MHz, busy %.0f%%; this PC ran it at %.0f MHz (%.2f s)\n",
+               pc.cpu_hz / 1e6, 100 * busy, wall > 0 ? (double)pc.cpu_clocks / wall / 1e6 : 0, wall);
     }
     if (pc.error) {
         uint32_t a = ((uint32_t)pc.cpu.s[SEG_CS] << 4) + pc.cpu.ip;

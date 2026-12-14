@@ -15,14 +15,14 @@
 
 /* ---- memory ------------------------------------------------------------------ */
 
-static uint8_t mem_rd_slow(void *ctx, uint32_t a)
+static I8086_HOT uint8_t mem_rd_slow(void *ctx, uint32_t a)
 {
     pc_t *pc = ctx;
     uint32_t base = 0x100000u - pc->bios_size;
     return a >= base ? pc->bios[a - base] : 0xFF;   /* open bus */
 }
 
-static void mem_wr_slow(void *ctx, uint32_t a, uint8_t v)
+static I8086_HOT void mem_wr_slow(void *ctx, uint32_t a, uint8_t v)
 {
     (void)ctx; (void)a; (void)v;                       /* ROM or nothing there */
 }
@@ -63,7 +63,7 @@ static void map_memory(pc_t *pc)
 /* ---- 8259A PIC ------------------------------------------------------------------ */
 
 /* Highest-priority unmasked request not blocked by one in service, or -1. */
-static int pic_next(const pc_pic_t *p)
+static I8086_HOT int pic_next(const pc_pic_t *p)
 {
     uint8_t req = (uint8_t)(p->irr & ~p->imr);
     int i;
@@ -79,18 +79,18 @@ static int pic_next(const pc_pic_t *p)
     return -1;
 }
 
-static void pic_update(pc_t *pc)
+static I8086_HOT void pic_update(pc_t *pc)
 {
     pc->cpu.irq_pending = pic_next(&pc->pic) >= 0;
 }
 
-void pic_request(pc_t *pc, int irq)
+I8086_HOT void pic_request(pc_t *pc, int irq)
 {
     pc->pic.irr |= (uint8_t)(1u << irq);
     pic_update(pc);
 }
 
-static uint8_t pic_ack(pc_t *pc)
+static I8086_HOT uint8_t pic_ack(pc_t *pc)
 {
     int i = pic_next(&pc->pic);
     pc->pic.irr &= (uint8_t)~(1u << i);
@@ -100,7 +100,7 @@ static uint8_t pic_ack(pc_t *pc)
     return (uint8_t)(pc->pic.vector + i);
 }
 
-static void pic_write(pc_t *pc, uint16_t port, uint8_t v)
+static I8086_HOT void pic_write(pc_t *pc, uint16_t port, uint8_t v)
 {
     pc_pic_t *p = &pc->pic;
 
@@ -147,7 +147,7 @@ static void pic_write(pc_t *pc, uint16_t port, uint8_t v)
     pic_update(pc);
 }
 
-static uint8_t pic_read(pc_t *pc, uint16_t port)
+static I8086_HOT uint8_t pic_read(pc_t *pc, uint16_t port)
 {
     if (port & 1)
         return pc->pic.imr;
@@ -216,7 +216,7 @@ static void dma_write(pc_t *pc, uint16_t port, uint8_t v)
 
 /* DRAM refresh: counter 1 of the PIT triggers one transfer on channel 0 per
  * period. Only the terminal-count status bit is visible to software. */
-void dma_refresh(pc_t *pc, uint32_t n)
+I8086_HOT void dma_refresh(pc_t *pc, uint32_t n)
 {
     pc_dma_t *d = &pc->dma;
     uint32_t left = (uint32_t)d->count[0] + 1u;
@@ -271,13 +271,13 @@ unsigned dma_transfer(pc_t *pc, int ch, uint8_t *buf, unsigned len, int *tc)
 
 /* ---- 8255 PPI and keyboard ----------------------------------------------------- */
 
-static int kbd_can_send(const pc_t *pc)
+static I8086_HOT int kbd_can_send(const pc_t *pc)
 {
     const pc_kbd_t *k = &pc->kbd;
     return k->qhead != k->qtail && !k->full && (k->portb & 0x40) && !(k->portb & 0x80);
 }
 
-static void kbd_push(pc_t *pc, uint8_t code)
+static I8086_HOT void kbd_push(pc_t *pc, uint8_t code)
 {
     pc_kbd_t *k = &pc->kbd;
     uint8_t next = (uint8_t)((k->qtail + 1) % sizeof k->q);
@@ -300,7 +300,7 @@ int pc_key_room(const pc_t *pc)
     return (int)(sizeof k->q - 1 - used);
 }
 
-static void kbd_deliver(pc_t *pc)
+static I8086_HOT void kbd_deliver(pc_t *pc)
 {
     pc_kbd_t *k = &pc->kbd;
     if (kbd_can_send(pc) && pc->cycles >= k->next) {
@@ -312,7 +312,7 @@ static void kbd_deliver(pc_t *pc)
     }
 }
 
-void pc_speaker_update(pc_t *pc)
+I8086_HOT void pc_speaker_update(pc_t *pc)
 {
     const pc_pit_ch_t *c = &pc->pit.ch[2];
     unsigned f = 0;
@@ -323,7 +323,7 @@ void pc_speaker_update(pc_t *pc)
     pc->host.speaker(pc->host.ctx, f);
 }
 
-static void ppi_write_b(pc_t *pc, uint8_t v)
+static I8086_HOT void ppi_write_b(pc_t *pc, uint8_t v)
 {
     pc_kbd_t *k = &pc->kbd;
     uint8_t old = k->portb;
@@ -347,7 +347,7 @@ static void ppi_write_b(pc_t *pc, uint8_t v)
 }
 
 /* Port 62h: DIP switches (low or high nibble by port 61h bit 3) and status. */
-static uint8_t ppi_read_c(pc_t *pc)
+static I8086_HOT uint8_t ppi_read_c(pc_t *pc)
 {
     uint8_t sw = (pc->kbd.portb & 0x08) ? (uint8_t)(pc->switches >> 4) : pc->switches;
     pit_sync(pc);
@@ -356,7 +356,7 @@ static uint8_t ppi_read_c(pc_t *pc)
 
 /* ---- CGA --------------------------------------------------------------------- */
 
-static uint8_t cga_status(const pc_t *pc)
+static I8086_HOT uint8_t cga_status(const pc_t *pc)
 {
     uint32_t pos = (uint32_t)(pc->cycles % CGA_FRAME_CLKS);
     uint32_t line = pos / CGA_LINE_CLKS, x = pos % CGA_LINE_CLKS;
@@ -391,7 +391,7 @@ int pc_cga_cursor(const pc_t *pc, uint16_t *offset)
 
 /* ---- I/O decoding ---------------------------------------------------------------- */
 
-static uint8_t io_rd(void *ctx, uint16_t port)
+static I8086_HOT uint8_t io_rd(void *ctx, uint16_t port)
 {
     pc_t *pc = ctx;
 
@@ -414,7 +414,7 @@ static uint8_t io_rd(void *ctx, uint16_t port)
     }
 }
 
-static void io_wr(void *ctx, uint16_t port, uint8_t v)
+static I8086_HOT void io_wr(void *ctx, uint16_t port, uint8_t v)
 {
     pc_t *pc = ctx;
 
@@ -451,7 +451,43 @@ static void io_wr(void *ctx, uint16_t port, uint8_t v)
 
 /* ---- scheduling and the run loop ------------------------------------------------ */
 
-void pc_schedule(pc_t *pc)
+static void clock_cpu(pc_t *pc, uint32_t hz)
+{
+    pc->cpu_hz = hz;
+    pc->clk_step = (uint32_t)(((uint64_t)PC_CPU_HZ << 16) / hz);
+    pc->clk_frac = 0;
+}
+
+void pc_set_cpu_hz(pc_t *pc, uint32_t hz)
+{
+    if (hz == 0)
+        hz = PC_CPU_HZ;
+    if (hz < 1000000u)
+        hz = 1000000u;
+    pc->turbo_hz = hz;
+    if (!(pc->slow_post && pc->posting))
+        clock_cpu(pc, hz);
+}
+
+/* The CPU reached the boot sector, or the BIOS self-test entry. */
+static void post_watch(pc_t *pc)
+{
+    pc->posting = !pc->posting;
+    pc->watch_cs = pc->posting ? 0x0000 : 0xF000;
+    pc->watch_ip = pc->posting ? 0x7C00 : 0xE05B;
+    clock_cpu(pc, pc->slow_post && pc->posting ? PC_CPU_HZ : pc->turbo_hz);
+}
+
+/* n CPU clocks as emulated time. At 4.77 MHz the step is exactly 1.0. */
+static inline I8086_HOT uint32_t cpu_time(pc_t *pc, uint32_t n)
+{
+    uint64_t t = (uint64_t)n * pc->clk_step + pc->clk_frac;
+    pc->cpu_clocks += n;
+    pc->clk_frac = (uint32_t)t & 0xFFFFu;
+    return (uint32_t)(t >> 16);
+}
+
+I8086_HOT void pc_schedule(pc_t *pc)
 {
     uint64_t t = pit_next_event(pc);
     if (kbd_can_send(pc)) {
@@ -464,7 +500,7 @@ void pc_schedule(pc_t *pc)
     pc->next_event = t;
 }
 
-static void pc_sync(pc_t *pc)
+static I8086_HOT void pc_sync(pc_t *pc)
 {
     pit_sync(pc);
     kbd_deliver(pc);
@@ -473,7 +509,7 @@ static void pc_sync(pc_t *pc)
     pc_schedule(pc);
 }
 
-uint32_t pc_run(pc_t *pc, uint32_t clocks)
+I8086_HOT uint32_t pc_run(pc_t *pc, uint32_t clocks)
 {
     uint64_t start = pc->cycles, end = start + clocks;
 
@@ -482,13 +518,17 @@ uint32_t pc_run(pc_t *pc, uint32_t clocks)
             pc_sync(pc);
         if (pc->cpu.irq_pending && i8086_irq_allowed(&pc->cpu)) {
             i8086_interrupt(&pc->cpu, pic_ack(pc));
-            pc->cycles += IRQ_ACK_CLKS;
+            pc->cycles += cpu_time(pc, IRQ_ACK_CLKS);
             continue;
         }
         if (pc->cpu.halted) {           /* nothing to do until the next event */
-            pc->cycles = pc->next_event < end ? pc->next_event : end;
+            uint64_t t = pc->next_event < end ? pc->next_event : end;
+            pc->idle += t - pc->cycles;
+            pc->cycles = t;
             continue;
         }
+        if (pc->cpu.ip == pc->watch_ip && pc->cpu.s[SEG_CS] == pc->watch_cs)
+            post_watch(pc);
         if (pc->host.trace)
             pc->host.trace(pc->host.ctx, pc);
         {
@@ -497,7 +537,7 @@ uint32_t pc_run(pc_t *pc, uint32_t clocks)
                 pc->error = n;
                 break;
             }
-            pc->cycles += (uint32_t)n;
+            pc->cycles += cpu_time(pc, (uint32_t)n);
         }
     }
     return (uint32_t)(pc->cycles - start);
@@ -520,6 +560,8 @@ void pc_reset(pc_t *pc)
     fdc_reset(pc);
     pic_update(pc);
     pc_schedule(pc);
+    pc->posting = 0;                    /* the CPU starts in the self-test */
+    post_watch(pc);
 }
 
 void pc_init(pc_t *pc, const pc_host_t *host, uint8_t *ram, uint32_t ram_size,
@@ -540,6 +582,8 @@ void pc_init(pc_t *pc, const pc_host_t *host, uint8_t *ram, uint32_t ram_size,
     pc->bus.io_rd = io_rd;
     pc->bus.io_wr = io_wr;
     map_memory(pc);
+    pc->slow_post = 1;
+    pc->turbo_hz = PC_CPU_HZ;
     i8086_init(&pc->cpu, &pc->bus);
     pc->cpu.model = (uint8_t)cpu_model;
     pc_reset(pc);

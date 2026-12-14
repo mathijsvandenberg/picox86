@@ -42,19 +42,19 @@ typedef struct {
 
 /* ---- bus ------------------------------------------------------------------ */
 
-static inline uint32_t lin(uint16_t seg, uint16_t off)
+static inline I8086_HOT uint32_t lin(uint16_t seg, uint16_t off)
 {
     return (((uint32_t)seg << 4) + off) & 0xFFFFFu;
 }
 
-static inline uint8_t mem_rd8(i8086_t *c, uint32_t a)
+static inline I8086_HOT uint8_t mem_rd8(i8086_t *c, uint32_t a)
 {
     const uint8_t *p = c->bus->rd[a >> I8086_PAGE_SHIFT];
     c->bus_count++;
     return p ? p[a & (I8086_PAGE_SIZE - 1)] : c->bus->mem_rd_slow(c->bus->ctx, a);
 }
 
-static inline void mem_wr8(i8086_t *c, uint32_t a, uint8_t v)
+static inline I8086_HOT void mem_wr8(i8086_t *c, uint32_t a, uint8_t v)
 {
     uint8_t *p = c->bus->wr[a >> I8086_PAGE_SHIFT];
     c->bus_count++;
@@ -64,36 +64,36 @@ static inline void mem_wr8(i8086_t *c, uint32_t a, uint8_t v)
         c->bus->mem_wr_slow(c->bus->ctx, a, v);
 }
 
-static inline uint8_t rd8(i8086_t *c, uint16_t seg, uint16_t off)
+static inline I8086_HOT uint8_t rd8(i8086_t *c, uint16_t seg, uint16_t off)
 {
     return mem_rd8(c, lin(seg, off));
 }
 
-static inline void wr8(i8086_t *c, uint16_t seg, uint16_t off, uint8_t v)
+static inline I8086_HOT void wr8(i8086_t *c, uint16_t seg, uint16_t off, uint8_t v)
 {
     mem_wr8(c, lin(seg, off), v);
 }
 
 /* Word accesses wrap inside the segment: a word at offset FFFF takes its
  * high byte from offset 0000 of the same segment, as on a real 8086. */
-static inline uint16_t rd16(i8086_t *c, uint16_t seg, uint16_t off)
+static inline I8086_HOT uint16_t rd16(i8086_t *c, uint16_t seg, uint16_t off)
 {
     uint16_t lo = rd8(c, seg, off);
     return (uint16_t)(lo | (rd8(c, seg, (uint16_t)(off + 1)) << 8));
 }
 
-static inline void wr16(i8086_t *c, uint16_t seg, uint16_t off, uint16_t v)
+static inline I8086_HOT void wr16(i8086_t *c, uint16_t seg, uint16_t off, uint16_t v)
 {
     wr8(c, seg, off, (uint8_t)v);
     wr8(c, seg, (uint16_t)(off + 1), (uint8_t)(v >> 8));
 }
 
-static inline uint16_t mrd(i8086_t *c, uint16_t seg, uint16_t off, int w)
+static inline I8086_HOT uint16_t mrd(i8086_t *c, uint16_t seg, uint16_t off, int w)
 {
     return w ? rd16(c, seg, off) : rd8(c, seg, off);
 }
 
-static inline void mwr(i8086_t *c, uint16_t seg, uint16_t off, int w, uint16_t v)
+static inline I8086_HOT void mwr(i8086_t *c, uint16_t seg, uint16_t off, int w, uint16_t v)
 {
     if (w)
         wr16(c, seg, off, v);
@@ -102,7 +102,7 @@ static inline void mwr(i8086_t *c, uint16_t seg, uint16_t off, int w, uint16_t v
 }
 
 /* 16-bit I/O is two byte cycles on the 8088's 8-bit bus. */
-static inline uint16_t io_in(i8086_t *c, uint16_t port, int w)
+static inline I8086_HOT uint16_t io_in(i8086_t *c, uint16_t port, int w)
 {
     uint16_t v;
     c->bus_count++;
@@ -114,7 +114,7 @@ static inline uint16_t io_in(i8086_t *c, uint16_t port, int w)
     return v;
 }
 
-static inline void io_out(i8086_t *c, uint16_t port, int w, uint16_t v)
+static inline I8086_HOT void io_out(i8086_t *c, uint16_t port, int w, uint16_t v)
 {
     c->bus_count++;
     c->bus->io_wr(c->bus->ctx, port, (uint8_t)v);
@@ -124,14 +124,14 @@ static inline void io_out(i8086_t *c, uint16_t port, int w, uint16_t v)
     }
 }
 
-static inline uint8_t fetch8(i8086_t *c)
+static inline I8086_HOT uint8_t fetch8(i8086_t *c)
 {
     uint8_t v = rd8(c, c->s[SEG_CS], c->ip);
     c->ip++;
     return v;
 }
 
-static inline uint16_t fetch16(i8086_t *c)
+static inline I8086_HOT uint16_t fetch16(i8086_t *c)
 {
     uint16_t lo = fetch8(c);   /* two statements: the low byte is always read first */
     return (uint16_t)(lo | (fetch8(c) << 8));
@@ -139,14 +139,14 @@ static inline uint16_t fetch16(i8086_t *c)
 
 /* ---- registers, stack ----------------------------------------------------- */
 
-static inline uint16_t get_reg(const i8086_t *c, int i, int w)
+static inline I8086_HOT uint16_t get_reg(const i8086_t *c, int i, int w)
 {
     if (w)
         return c->r[i];
     return (i < 4) ? (uint8_t)c->r[i] : (uint8_t)(c->r[i - 4] >> 8);
 }
 
-static inline void set_reg(i8086_t *c, int i, int w, uint16_t v)
+static inline I8086_HOT void set_reg(i8086_t *c, int i, int w, uint16_t v)
 {
     if (w)
         c->r[i] = v;
@@ -156,37 +156,37 @@ static inline void set_reg(i8086_t *c, int i, int w, uint16_t v)
         c->r[i - 4] = (uint16_t)((c->r[i - 4] & 0x00FFu) | ((v & 0xFFu) << 8));
 }
 
-static inline uint16_t data_seg(const i8086_t *c, const insn_t *in)
+static inline I8086_HOT uint16_t data_seg(const i8086_t *c, const insn_t *in)
 {
     return c->s[in->seg >= 0 ? in->seg : SEG_DS];
 }
 
-static inline void push16(i8086_t *c, uint16_t v)
+static inline I8086_HOT void push16(i8086_t *c, uint16_t v)
 {
     c->r[REG_SP] = (uint16_t)(c->r[REG_SP] - 2);
     wr16(c, c->s[SEG_SS], c->r[REG_SP], v);
 }
 
-static inline uint16_t pop16(i8086_t *c)
+static inline I8086_HOT uint16_t pop16(i8086_t *c)
 {
     uint16_t v = rd16(c, c->s[SEG_SS], c->r[REG_SP]);
     c->r[REG_SP] = (uint16_t)(c->r[REG_SP] + 2);
     return v;
 }
 
-static inline void set_flag(i8086_t *c, unsigned bit, int on)
+static inline I8086_HOT void set_flag(i8086_t *c, unsigned bit, int on)
 {
     c->flags = (uint16_t)(on ? (c->flags | bit) : (c->flags & ~bit));
 }
 
-static inline uint16_t flags_image(const i8086_t *c)
+static inline I8086_HOT uint16_t flags_image(const i8086_t *c)
 {
     return (uint16_t)((c->flags & F_WRITABLE) | F_FIXED_ONE);
 }
 
 /* ---- ModR/M --------------------------------------------------------------- */
 
-static modrm_t decode_modrm(i8086_t *c, const insn_t *in)
+static I8086_HOT modrm_t decode_modrm(i8086_t *c, const insn_t *in)
 {
     modrm_t m;
     uint8_t b = fetch8(c);
@@ -226,12 +226,12 @@ static modrm_t decode_modrm(i8086_t *c, const insn_t *in)
     return m;
 }
 
-static inline uint16_t rm_rd(i8086_t *c, const modrm_t *m, int w)
+static inline I8086_HOT uint16_t rm_rd(i8086_t *c, const modrm_t *m, int w)
 {
     return m->is_reg ? get_reg(c, m->rm, w) : mrd(c, m->seg, m->off, w);
 }
 
-static inline void rm_wr(i8086_t *c, const modrm_t *m, int w, uint16_t v)
+static inline I8086_HOT void rm_wr(i8086_t *c, const modrm_t *m, int w, uint16_t v)
 {
     if (m->is_reg)
         set_reg(c, m->rm, w, v);
@@ -240,20 +240,20 @@ static inline void rm_wr(i8086_t *c, const modrm_t *m, int w, uint16_t v)
 }
 
 /* Second word of a memory operand: the segment half of a far pointer. */
-static inline uint16_t rm_rd_hi(i8086_t *c, const modrm_t *m)
+static inline I8086_HOT uint16_t rm_rd_hi(i8086_t *c, const modrm_t *m)
 {
     return rd16(c, m->seg, (uint16_t)(m->off + 2));
 }
 
 /* ---- ALU ------------------------------------------------------------------ */
 
-static inline int parity_even(unsigned v)
+static inline I8086_HOT int parity_even(unsigned v)
 {
     v = (v ^ (v >> 4)) & 0xFu;
     return !((0x6996u >> v) & 1u);
 }
 
-static void set_szp(i8086_t *c, unsigned res, int w)
+static I8086_HOT void set_szp(i8086_t *c, unsigned res, int w)
 {
     unsigned f = c->flags & ~(F_SF | F_ZF | F_PF);
     res &= w ? 0xFFFFu : 0xFFu;
@@ -267,7 +267,7 @@ static void set_szp(i8086_t *c, unsigned res, int w)
 }
 
 /* One function for all eight ALU operations, so the flags live in one place. */
-static uint16_t alu(i8086_t *c, int op, unsigned a, unsigned b, int w)
+static I8086_HOT uint16_t alu(i8086_t *c, int op, unsigned a, unsigned b, int w)
 {
     unsigned mask = w ? 0xFFFFu : 0xFFu;
     unsigned sign = w ? 0x8000u : 0x80u;
@@ -312,7 +312,7 @@ static uint16_t alu(i8086_t *c, int op, unsigned a, unsigned b, int w)
 }
 
 /* INC/DEC: ADD/SUB 1 that leaves CF alone. */
-static uint16_t incdec(i8086_t *c, uint16_t v, int dec, int w)
+static I8086_HOT uint16_t incdec(i8086_t *c, uint16_t v, int dec, int w)
 {
     unsigned cf = c->flags & F_CF;
     uint16_t r = alu(c, dec ? ALU_SUB : ALU_ADD, v, 1, w);
@@ -321,7 +321,7 @@ static uint16_t incdec(i8086_t *c, uint16_t v, int dec, int w)
 }
 
 /* Condition codes 0-15, as in Jcc (70-7F). Odd codes are the negation. */
-static int cond(const i8086_t *c, int cc)
+static I8086_HOT int cond(const i8086_t *c, int cc)
 {
     unsigned f = c->flags;
     int lt = !(f & F_SF) != !(f & F_OF);
@@ -342,7 +342,7 @@ static int cond(const i8086_t *c, int cc)
 
 /* ---- interrupts ----------------------------------------------------------- */
 
-void i8086_interrupt(i8086_t *c, uint8_t n)
+I8086_HOT void i8086_interrupt(i8086_t *c, uint8_t n)
 {
     push16(c, flags_image(c));
     push16(c, c->s[SEG_CS]);
@@ -354,7 +354,7 @@ void i8086_interrupt(i8086_t *c, uint8_t n)
 }
 
 /* 186 exceptions that point back at the instruction (prefixes included). */
-static int fault(i8086_t *c, const insn_t *in, uint8_t n)
+static I8086_HOT int fault(i8086_t *c, const insn_t *in, uint8_t n)
 {
     c->ip = in->start_ip;
     i8086_interrupt(c, n);
@@ -362,7 +362,7 @@ static int fault(i8086_t *c, const insn_t *in, uint8_t n)
 }
 
 /* 186: undefined opcode. */
-static int ud(i8086_t *c, const insn_t *in)
+static I8086_HOT int ud(i8086_t *c, const insn_t *in)
 {
     return fault(c, in, 6);
 }
@@ -370,7 +370,7 @@ static int ud(i8086_t *c, const insn_t *in)
 /* ---- instruction groups --------------------------------------------------- */
 
 /* 00-3F, forms 0-5: Eb,Gb  Ev,Gv  Gb,Eb  Gv,Ev  AL,Ib  AX,Iv */
-static int op_alu(i8086_t *c, const insn_t *in, int aop, int form)
+static I8086_HOT int op_alu(i8086_t *c, const insn_t *in, int aop, int form)
 {
     int w = form & 1;
     uint16_t res;
@@ -401,7 +401,7 @@ static int op_alu(i8086_t *c, const insn_t *in, int aop, int form)
  * With REP the whole loop runs in this step, unless the machine
  * raises irq_pending: then IP goes back to the prefix so the IRQ can be taken
  * and the instruction resumes afterwards, as on real hardware. */
-static int op_string(i8086_t *c, const insn_t *in, uint8_t op)
+static I8086_HOT int op_string(i8086_t *c, const insn_t *in, uint8_t op)
 {
     int w = op & 1;
     uint16_t d = (uint16_t)((c->flags & F_DF) ? -(1 + w) : (1 + w));
@@ -465,7 +465,7 @@ static int op_string(i8086_t *c, const insn_t *in, uint8_t op)
  * count, including the officially undefined OF of multi-bit shifts. The 8086
  * does not mask the count, so CL = 200 really loops 200 times; the 186 masks
  * it to 5 bits. */
-static int op_shift(i8086_t *c, const insn_t *in, uint8_t op)
+static I8086_HOT int op_shift(i8086_t *c, const insn_t *in, uint8_t op)
 {
     int w = op & 1;
     modrm_t m = decode_modrm(c, in);
@@ -542,7 +542,7 @@ static int op_shift(i8086_t *c, const insn_t *in, uint8_t op)
 }
 
 /* Divide error: INT 0. On the 8088 the pushed IP points past the DIV. */
-static int div_error(i8086_t *c)
+static I8086_HOT int div_error(i8086_t *c)
 {
     i8086_interrupt(c, 0);
     return 0;
@@ -560,7 +560,7 @@ static int div_error(i8086_t *c)
  * *quot = the quotient's ones' complement (as the microcode keeps it),
  * *rem = remainder, *carry = top bit of *quot (POSTIDIV's overflow test).
  */
-static int cord(i8086_t *c, unsigned tmpa, unsigned tmpb, unsigned tmpc, int w,
+static I8086_HOT int cord(i8086_t *c, unsigned tmpa, unsigned tmpb, unsigned tmpc, int w,
                 unsigned *quot, unsigned *rem, int *carry)
 {
     unsigned mask = w ? 0xFFFFu : 0xFFu, msb = w ? 0x8000u : 0x80u;
@@ -602,7 +602,7 @@ static int cord(i8086_t *c, unsigned tmpa, unsigned tmpb, unsigned tmpc, int w,
  *    (8088 model only);
  *  - IDIV can only produce quotients -127..127 (-32767..32767): the most
  *    negative value raises a divide error, unlike on the 286 and later. */
-static int op_muldiv(i8086_t *c, const insn_t *in, int op, int w, uint16_t src)
+static I8086_HOT int op_muldiv(i8086_t *c, const insn_t *in, int op, int w, uint16_t src)
 {
     int negate = in->rep != 0 && c->model == I8086_MODEL_8088;
 
@@ -672,7 +672,7 @@ static int op_muldiv(i8086_t *c, const insn_t *in, int op, int w, uint16_t src)
 }
 
 /* F6/F7: TEST NOT NEG MUL IMUL DIV IDIV */
-static int op_grp3(i8086_t *c, const insn_t *in, int w)
+static I8086_HOT int op_grp3(i8086_t *c, const insn_t *in, int w)
 {
     modrm_t m = decode_modrm(c, in);
     uint16_t v = rm_rd(c, &m, w);
@@ -694,7 +694,7 @@ static int op_grp3(i8086_t *c, const insn_t *in, int w)
 }
 
 /* 27 2F 37 3F: DAA DAS AAA AAS. */
-static int op_bcd(i8086_t *c, uint8_t op)
+static I8086_HOT int op_bcd(i8086_t *c, uint8_t op)
 {
     unsigned al = c->r[REG_AX] & 0xFFu, old_al = al;
     unsigned old_cf = c->flags & F_CF, old_af = c->flags & F_AF;
@@ -727,7 +727,7 @@ static int op_bcd(i8086_t *c, uint8_t op)
 /* FE: INC/DEC Eb.  FF: INC DEC CALL CALLF JMP JMPF PUSH Ev.
  * FE /2-/7 are undefined and not covered by the test suite; they run here as
  * the FF forms with a byte operand (high byte FF), which is unverified. */
-static int op_grp45(i8086_t *c, const insn_t *in, int w)
+static I8086_HOT int op_grp45(i8086_t *c, const insn_t *in, int w)
 {
     modrm_t m = decode_modrm(c, in);
     uint16_t v, seg;
@@ -769,7 +769,7 @@ static int op_grp45(i8086_t *c, const insn_t *in, int w)
 }
 
 /* 186: 60-6F. PUSHA POPA BOUND (63-67 undefined) PUSH IMUL PUSH IMUL INS OUTS */
-static int op_186(i8086_t *c, const insn_t *in, uint8_t op)
+static I8086_HOT int op_186(i8086_t *c, const insn_t *in, uint8_t op)
 {
     modrm_t m;
     int i;
@@ -826,7 +826,7 @@ static int op_186(i8086_t *c, const insn_t *in, uint8_t op)
 
 /* 186: C8 ENTER imm16, imm8. Builds a stack frame; levels above 0 copy the
  * enclosing frame pointers (the level is taken mod 32). */
-static int op_enter(i8086_t *c)
+static I8086_HOT int op_enter(i8086_t *c)
 {
     uint16_t size = fetch16(c);
     unsigned level = fetch8(c) & 0x1Fu;
@@ -848,7 +848,7 @@ static int op_enter(i8086_t *c)
 
 /* ---- dispatch ------------------------------------------------------------- */
 
-static int execute(i8086_t *c, const insn_t *in, uint8_t op)
+static I8086_HOT int execute(i8086_t *c, const insn_t *in, uint8_t op)
 {
     modrm_t m;
     uint16_t a, b, v;
@@ -1179,7 +1179,7 @@ void i8086_reset(i8086_t *c)
     c->irq_shadow = 0;
 }
 
-int i8086_step(i8086_t *c)
+I8086_HOT int i8086_step(i8086_t *c)
 {
     insn_t in;
     uint8_t op;

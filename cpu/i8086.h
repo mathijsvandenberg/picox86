@@ -13,6 +13,16 @@
 
 #include <stdint.h>
 
+/* Placement of the code that runs for every instruction. A platform can
+ * name a section for it in I8086_HOT_SECTION: the Pico firmware puts it in
+ * RAM, as code running from flash waits on the flash cache. The machine
+ * (machine/) uses the same macro for its per-instruction paths. */
+#ifdef I8086_HOT_SECTION
+#define I8086_HOT __attribute__((section(I8086_HOT_SECTION)))
+#else
+#define I8086_HOT
+#endif
+
 /* Register numbers in x86 encoding order (ModR/M reg/rm fields, op & 7). */
 enum { REG_AX, REG_CX, REG_DX, REG_BX, REG_SP, REG_BP, REG_SI, REG_DI };
 /* 8-bit registers use the same numbers: AL CL DL BL AH CH DH BH. */
