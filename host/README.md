@@ -52,7 +52,9 @@ in and copy the UF2 onto the drive that appears.
   Other boards: `-DPICOX86_DVI_CONFIG=pico_sock_cfg` (Pico DVI Sock),
   `pimoroni_demo_hdmi_cfg`, ... (see `picox86/common_dvi_pin_configs.h`).
 - **Keyboard**: a serial terminal (PuTTY, Windows Terminal, minicom) on the
-  Pico's USB serial port, or on UART0 (GPIO 0 TX, GPIO 1 RX, 115200 baud).
+  Pico's USB serial port. `-DPICOX86_STDIO_UART=ON` adds UART0 (GPIO 0 TX,
+  GPIO 1 RX, 115200 baud); it is off because the picox86 board has its SPI
+  flash on GPIO 0-3.
   Letters, Ctrl and Alt combinations, arrows, Home/End/PgUp/PgDn,
   Insert/Delete and F1-F12 arrive as XT keystrokes. **Ctrl-]** and a letter
   talk to the firmware: `d` prints the text screen on the terminal, `r`

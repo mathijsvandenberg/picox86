@@ -6,10 +6,11 @@
  * PicoDVI's libdvi). The BIOS and a floppy image are built into the firmware
  * (blobs.S), so the whole PC is one UF2 file.
  *
- * Keyboard: type in a serial terminal on USB, or on UART0 (GPIO 0 TX,
- * GPIO 1 RX, 115200 baud). Ctrl-] followed by a letter talks to the firmware
- * instead of the PC: d dumps the text screen, r resets the PC, t toggles
- * turbo (run as fast as possible), s reports speed and memory.
+ * Keyboard: type in a serial terminal on USB (with PICOX86_STDIO_UART also
+ * on UART0: GPIO 0 TX, GPIO 1 RX, 115200 baud). Ctrl-] followed by a letter
+ * talks to the firmware instead of the PC: d dumps the text screen, r resets
+ * the PC, t toggles turbo (run as fast as possible), s reports speed and
+ * memory.
  *
  * The LED lights while the floppy motor runs. Build options: see
  * CMakeLists.txt (PICOX86_*).

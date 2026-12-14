@@ -67,6 +67,9 @@ target_compile_options(machine PRIVATE -Wall -Wextra)
 #   PICOX86_SPEAKER_PIN    GPIO for the PC speaker as a PWM square wave, -1: none
 #   PICOX86_FLOPPY_WRITES  save floppy writes in flash (else the disk is
 #                          write-protected); not yet tried on hardware
+#   PICOX86_STDIO_UART     also take the keyboard on UART0 (GPIO 0 TX, 1 RX).
+#                          Off: on the picox86 board GPIO 0-3 go to the SPI
+#                          flash. USB serial is always on.
 get_filename_component(PICOX86_SW ${CMAKE_CURRENT_LIST_DIR}/../sw ABSOLUTE)
 set(PICOX86_BIOS "${PICOX86_SW}/glabios/GLABIOS_0.4.2_8X.ROM" CACHE FILEPATH "BIOS ROM built into the firmware")
 set(PICOX86_FLOPPY "${PICOX86_SW}/freedos/720k/x86BOOT.img" CACHE FILEPATH "Floppy image for drive A:, empty for none")
@@ -75,6 +78,7 @@ set_property(CACHE PICOX86_CPU PROPERTY STRINGS 8088 186)
 set(PICOX86_DVI_CONFIG picodvi_picox86 CACHE STRING "DVI pin layout from common_dvi_pin_configs.h")
 set(PICOX86_SPEAKER_PIN -1 CACHE STRING "GPIO for the PC speaker, -1 for none")
 option(PICOX86_FLOPPY_WRITES "Save floppy writes in flash" OFF)
+option(PICOX86_STDIO_UART "Keyboard and console also on UART0 (GPIO 0/1)" OFF)
 
 # GLaBIOS and FreeDOS are not in the repository (GPL); tools/fetch_sw.py
 # downloads them into sw/, checked against pinned hashes. Run it if needed.
@@ -150,9 +154,13 @@ target_link_libraries(picox86
 	libdvi
 	machine)
 
-# Keyboard and console: USB serial, and UART0 on GPIO 0/1
+# Keyboard and console: USB serial, and UART0 on GPIO 0/1 if asked for
 pico_enable_stdio_usb(picox86 1)
-pico_enable_stdio_uart(picox86 1)
+if(PICOX86_STDIO_UART)
+	pico_enable_stdio_uart(picox86 1)
+else()
+	pico_enable_stdio_uart(picox86 0)
+endif()
 
 pico_set_program_name(picox86 "picox86")
 pico_set_program_description(picox86 "IBM PC/XT emulator with DVI output")
