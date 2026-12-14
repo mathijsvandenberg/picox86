@@ -16,6 +16,7 @@
 #define WRITE_OK   0x06
 #define QUIET_US   100000               /* after a failure: silence before going on */
 #define DRAIN_US   1500000              /* ... waited for at most this long */
+#define ROOM_WAIT_US 50000              /* link_byte: wait this long for buffer room */
 
 void link_poll(void)
 {
@@ -104,12 +105,33 @@ int link_write(uint8_t c, uint8_t h, uint8_t r, const uint8_t *buf, uint32_t tim
     return ack == WRITE_OK ? 0 : -1;
 }
 
+/* A byte must not be dropped while the loader is reading: a frame shorter
+ * than its length byte makes the loader read on into the next one (and a
+ * text '3' is the preamble 33), so it loses track of every frame after it,
+ * requests included. The Gertie BIOS sends its POST messages in bursts of a
+ * few hundred bytes, more than the USB buffer holds: wait for room, as its
+ * ser_byte waits on the Gertie board. Only a host that stopped reading makes
+ * bytes go missing, and then without waiting again for each one. */
 void link_byte(uint8_t b)
 {
+    static bool stalled;
+    uint64_t deadline;
+
     if (!link_attached())
         return;                         /* nobody listening: dropped, like a wire */
-    if (!tud_cdc_n_write_available(ITF))
-        link_poll();
+    if (!tud_cdc_n_write_available(ITF)) {
+        if (stalled)
+            return;
+        deadline = time_us_64() + ROOM_WAIT_US;
+        do {
+            link_poll();
+            if (time_us_64() > deadline) {
+                stalled = true;
+                return;
+            }
+        } while (!tud_cdc_n_write_available(ITF));
+    }
+    stalled = false;
     tud_cdc_n_write_char(ITF, (char)b);
 }
 
