@@ -10,6 +10,8 @@
  *                     rest of the machine keep a real XT's speed
  *   --write           save floppy writes back to the image files on exit
  *   --readonly        insert the floppies write-protected
+ *   --bios-rw         BIOS area writable, as on the Gertie board (its BIOS
+ *                     keeps variables in its own segment)
  *   --headless SECS   run SECS of emulated time as fast as possible, print the
  *                     text screen and how fast this PC ran the CPU, exit
  *                     (also the only mode off Windows)
@@ -18,7 +20,8 @@
  *                     \wN; wait N seconds
  *   --keys-at SECS    emulated time to start typing (default 0)
  *   --turbo           interactive: run as fast as possible, not at 4.77 MHz
- *   --post            print POST codes (port 80h)
+ *   --post            print POST codes (port 80h), and the Gertie board
+ *                     BIOS's POST messages (its link frames on port 3F6)
  *   --trace           on a CPU error, print the last 32 instruction addresses
  *   --break SEG:OFF   stop when CS:IP reaches SEG:OFF (implies --trace)
  *   --png FILE        headless: also save the screen as the Pico would show
@@ -85,6 +88,26 @@ static void post_code(void *ctx, uint8_t code)
 {
     if (((host_t *)ctx)->post)
         fprintf(stderr, "POST %02X\n", code);
+}
+
+/* Port 3F6: the Gertie BIOS frames its POST messages for the floppy link,
+ * 33 03 len 0 0 text. Print the text. */
+static void link_out(void *ctx, uint8_t b)
+{
+    static uint8_t frame[5 + 255];
+    static unsigned n;
+    host_t *h = ctx;
+
+    if (n == 0 && b != 0x33)
+        return;                         /* resynchronise on the preamble */
+    frame[n++] = b;
+    if (n == 2 && b != 0x03)
+        n = 0;
+    else if (n >= 5 && n == 5u + frame[2]) {
+        if (h->post)
+            fprintf(stderr, "BOARD %.*s\n", (int)frame[2], (const char *)frame + 5);
+        n = 0;
+    }
 }
 
 static void trace(void *ctx, const struct pc *pc)
@@ -325,7 +348,7 @@ static void usage(void)
 {
     fprintf(stderr,
             "usage: pcemu --bios ROM [--fda IMG] [--fdb IMG] [--cpu 8088|186] [--ram KB] [--mhz N]\n"
-            "             [--write] [--readonly] [--headless SECS] [--keys TEXT]\n"
+            "             [--write] [--readonly] [--bios-rw] [--headless SECS] [--keys TEXT]\n"
             "             [--keys-at SECS] [--png FILE] [--turbo] [--post] [--trace]\n");
     exit(2);
 }
@@ -337,7 +360,7 @@ int main(int argc, char **argv)
     static uint8_t ram[640 * 1024];
     const char *bios_path = NULL, *keys = NULL, *png = NULL;
     double headless = -1, keys_at = 0, mhz = 0;
-    int i, model = I8086_MODEL_8088, turbo = 0, write_back = 0, readonly = 0, rc = 0;
+    int i, model = I8086_MODEL_8088, turbo = 0, write_back = 0, readonly = 0, bios_rw = 0, rc = 0;
     uint32_t ram_kb = 640, bios_size = 0;
     uint8_t *bios;
     pc_host_t hc;
@@ -357,6 +380,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--turbo")) turbo = 1;
         else if (!strcmp(a, "--write")) write_back = 1;
         else if (!strcmp(a, "--readonly")) readonly = 1;
+        else if (!strcmp(a, "--bios-rw")) bios_rw = 1;
         else if (!strcmp(a, "--png") && v) { png = v; i++; }
         else if (!strcmp(a, "--post")) host.post = 1;
         else if (!strcmp(a, "--trace")) host.trace = 1;
@@ -382,10 +406,13 @@ int main(int argc, char **argv)
     hc.disk_read = disk_read;
     hc.disk_write = disk_write;
     hc.post_code = post_code;
+    hc.link_out = link_out;
     if (host.trace)
         hc.trace = trace;
     pc_init(&pc, &hc, ram, ram_kb * 1024u & ~0xFFFu, bios, bios_size, model);
     pc_set_cpu_hz(&pc, (uint32_t)(mhz * 1e6));
+    if (bios_rw)
+        pc_bios_writable(&pc);
     for (i = 0; i < PC_FLOPPIES; i++) {
         image_t *im = &host.fd[i];
         if (!im->path)

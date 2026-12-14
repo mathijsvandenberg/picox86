@@ -45,6 +45,10 @@ typedef struct pc_host {
     void (*speaker)(void *ctx, unsigned freq_hz);
     /* Optional: writes to port 80h (POST codes). */
     void (*post_code)(void *ctx, uint8_t code);
+    /* Optional: bytes written to port 3F6. On the Gertie board that is a
+     * window into the floppy controller's serial link to its host program,
+     * and its BIOS writes whole, framed POST messages there. */
+    void (*link_out)(void *ctx, uint8_t byte);
     /* Optional, for debugging: called before every instruction. */
     void (*trace)(void *ctx, const struct pc *pc);
 } pc_host_t;
@@ -102,6 +106,13 @@ typedef struct {               /* NEC 765 floppy controller */
     uint8_t  st0, sense_pending, reset_sense, busy;
     uint64_t done_at;          /* emulated time the current command completes */
     pc_fdd_t fdd[PC_FLOPPIES];
+    /* Non-DMA mode (SPECIFY with ND = 1): the data of READ/WRITE DATA moves
+     * through port 3F5, one sector buffered at a time. */
+    uint8_t  nd;               /* non-DMA mode selected */
+    uint8_t  xfer;             /* in its execution phase: 1 read, 2 write */
+    uint8_t  xd, xmt, xc, xh, xr, xn, xeot, xst0;
+    uint16_t xpos;             /* next byte of sec[] */
+    uint8_t  sec[512];
 } pc_fdc_t;
 
 /* ---- the machine ---------------------------------------------------------- */
@@ -145,6 +156,11 @@ typedef struct pc {
 void pc_init(pc_t *pc, const pc_host_t *host, uint8_t *ram, uint32_t ram_size,
              const uint8_t *bios, uint32_t bios_size, int cpu_model);
 void pc_reset(pc_t *pc);
+
+/* Make the BIOS area writable, as on the Gertie board, whose boot loader
+ * copies the BIOS into RAM: its BIOS keeps variables in its own segment.
+ * The bios buffer given to pc_init() must then be writable. */
+void pc_bios_writable(pc_t *pc);
 
 /* Floppy image in drive 0/1 of `bytes` total size (geometry is derived from
  * the size: 160K-1.44M). bytes = 0 ejects. Returns 0, or -1 for a size that

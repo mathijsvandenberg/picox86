@@ -16,6 +16,11 @@
  * the PC, t steps the CPU clock (4.77, 8, 10, 16 MHz, max), s reports speed
  * and memory.
  *
+ * GertieBoardLoader: the second USB serial port speaks the Gertie board's
+ * floppy link (link.h). With the loader serving on it at power-on or Ctrl-] r,
+ * the PC takes its BIOS and drive A: from the loader, as the Gertie board
+ * does; otherwise the BIOS and floppy built into the firmware.
+ *
  * The LED lights while the floppy motor runs. Build options: see
  * CMakeLists.txt (PICOX86_*).
  */
@@ -36,9 +41,11 @@
 #include "dvi_serialiser.h"
 #include "common_dvi_pin_configs.h"
 
+#include "tusb.h"
 #include "pc.h"
 #include "term.h"
 #include "cga_render.h"
+#include "link.h"
 
 #define _IMG_ASSET_SECTION ".rodata"   /* keep the font source in flash */
 #include "VGA_ROM_F16.h"
@@ -64,6 +71,10 @@
 #define ESC_IDLE_US   30000                 /* a lone Esc after this long */
 #define METER_US      20000                 /* max speed: measure over this much work */
 #define MENU_KEY      0x1D                  /* Ctrl-] */
+#define LINK_WAIT_US  4000000               /* power-on: wait this long for the loader */
+#define MOUNT_WAIT_US 1500000               /* ... unless USB has no host at all */
+#define LINK_SECTOR_US 1000000              /* one sector over the link */
+#define BIOS_SPACE    0x10000               /* the loader's BIOS: 64 KB on cylinder FF */
 
 /* blobs.S */
 extern const uint8_t picox86_bios[], picox86_bios_end[];
@@ -81,6 +92,14 @@ static pc_term_t term;
 static uint32_t ram_kb;
 static uint32_t floppy_size;
 static uint8_t last_post;
+
+static uint8_t *pool;                       /* the PC's RAM, its BIOS at the end */
+static uint32_t pool_size;
+static uint32_t bios_size;
+static int bios_linked, floppy_linked;      /* from GertieBoardLoader, not built in */
+static uint64_t pace_t0, pace_c0;           /* real-time pacing: start of the count */
+
+static void boot(int power_on);
 
 /* The CPU clocks Ctrl-] t steps through, in kHz; 0 = as fast as this chip
  * keeps up with in real time. */
@@ -110,13 +129,45 @@ static void __not_in_flash_func(core1_main)(void)
 
 /* ---- the PC's peripherals ------------------------------------------------------ */
 
+/* Drive A: from GertieBoardLoader. The controller turned the C/H/R it was
+ * asked for into lba with the drive's geometry; turn it back, exactly, as the
+ * loader serves by C/H/R like the Gertie board's controller asks. */
+static void lba_chs(uint32_t lba, uint8_t *c, uint8_t *h, uint8_t *r)
+{
+    const pc_fdd_t *dr = &pc.fdc.fdd[0];
+    *c = (uint8_t)(lba / ((uint32_t)dr->heads * dr->spt));
+    *h = (uint8_t)(lba / dr->spt % dr->heads);
+    *r = (uint8_t)(lba % dr->spt + 1u);
+}
+
 static int disk_read(void *ctx, int drive, uint32_t lba, uint8_t *buf, unsigned count)
 {
-    uint32_t off = lba * 512u;
     (void)ctx;
-    if (drive != 0 || lba >= floppy_size / 512u || count > floppy_size / 512u - lba)
+    if (drive != 0)
         return -1;
-    memcpy(buf, picox86_floppy + off, count * 512u);
+    if (floppy_linked) {
+        for (; count; count--, lba++, buf += 512) {
+            uint8_t c, h, r;
+            lba_chs(lba, &c, &h, &r);
+            if (link_read(c, h, r, buf, LINK_SECTOR_US))
+                return -1;
+        }
+        return 0;
+    }
+    if (lba >= floppy_size / 512u || count > floppy_size / 512u - lba)
+        return -1;
+    memcpy(buf, picox86_floppy + lba * 512u, count * 512u);
+    return 0;
+}
+
+static int link_disk_write(uint32_t lba, const uint8_t *buf, unsigned count)
+{
+    for (; count; count--, lba++, buf += 512) {
+        uint8_t c, h, r;
+        lba_chs(lba, &c, &h, &r);
+        if (link_write(c, h, r, buf, LINK_SECTOR_US))
+            return -1;
+    }
     return 0;
 }
 
@@ -131,6 +182,8 @@ static int disk_write(void *ctx, int drive, uint32_t lba, const uint8_t *buf, un
     uint32_t from = lba * 512u, to = from + count * 512u;
     (void)ctx;
 
+    if (drive == 0 && floppy_linked)
+        return link_disk_write(lba, buf, count);
     if (drive != 0 || lba >= floppy_size / 512u || count > floppy_size / 512u - lba)
         return -1;
     while (from < to) {
@@ -157,10 +210,19 @@ static int disk_write(void *ctx, int drive, uint32_t lba, const uint8_t *buf, un
 #else
 static int disk_write(void *ctx, int drive, uint32_t lba, const uint8_t *buf, unsigned count)
 {
-    (void)ctx; (void)drive; (void)lba; (void)buf; (void)count;
-    return -1;   /* not reached: the disk is inserted write-protected */
+    (void)ctx;
+    if (drive == 0 && floppy_linked)
+        return link_disk_write(lba, buf, count);
+    return -1;   /* the built-in disk is inserted write-protected */
 }
 #endif
+
+/* Port 3F6: the Gertie BIOS's POST messages, framed, straight down the link. */
+static void link_out(void *ctx, uint8_t b)
+{
+    (void)ctx;
+    link_byte(b);
+}
 
 static void speaker(void *ctx, unsigned freq_hz)
 {
@@ -243,6 +305,10 @@ static void report(void)
     printf("%s, %u%% of real time, core 0 busy %u%%, POST %02X\n",
            pc.cpu_hz != pc.turbo_hz ? " (BIOS self-test)" : speed_khz ? "" : " (max)",
            (unsigned)(real * 100u / dt), (unsigned)(rep.busy * 100u / dt), last_post);
+    printf("picox86: BIOS %lu KB %s, A: %lu KB %s; GertieBoardLoader %s\n",
+           (unsigned long)(bios_size / 1024u), bios_linked ? "from GertieBoardLoader" : "built in",
+           (unsigned long)(floppy_size / 1024u), floppy_linked ? "from GertieBoardLoader" : "built in",
+           link_attached() ? "attached" : "not attached");
     rep.t = now;
     rep.cycles = pc.cycles;
     rep.busy = 0;
@@ -256,7 +322,7 @@ static void command(int c)
         break;
     case 'r': case 'R':
         printf("picox86: reset\n");
-        pc_reset(&pc);
+        boot(0);
         break;
     case 't': case 'T': {
         unsigned i, n = sizeof speeds_khz / sizeof speeds_khz[0];
@@ -276,7 +342,8 @@ static void command(int c)
         report();
         break;
     default:
-        printf("picox86: Ctrl-] then d = dump screen, r = reset, t = CPU clock, s = speed\n");
+        printf("picox86: Ctrl-] then d = dump screen, r = reset (fetches the BIOS again), "
+               "t = CPU clock, s = speed\n");
         break;
     }
 }
@@ -288,6 +355,7 @@ static void poll_input(void)
     static int menu;
     int n;
 
+    link_poll();                        /* USB runs from here: no background task */
     for (n = 0; n < 16 && pc_key_room(&pc) >= PC_TYPE_MAX; n++) {
         int c = getchar_timeout_us(0);
         if (c < 0)
@@ -308,36 +376,145 @@ static void poll_input(void)
 
 /* ---- startup ------------------------------------------------------------------- */
 
-/* The PC gets what is left of the heap: a multiple of 16 KB (GLaBIOS counts
- * in 16 KB steps), up to 640 KB. Nothing needs the heap after this. */
-static uint8_t *alloc_ram(uint32_t *size)
+/* All the heap that is left, less a reserve: the PC's RAM with its BIOS at
+ * the end. Nothing needs the heap after this. */
+static uint8_t *alloc_pool(uint32_t *size)
 {
     extern char __HeapLimit;
     char *brk = sbrk(0);
     uint32_t free = (uint32_t)(&__HeapLimit - brk), want;
-    uint8_t *ram = NULL;
+    uint8_t *p = NULL;
 
-    want = free > HEAP_RESERVE ? (free - HEAP_RESERVE) & ~(uint32_t)0x3FFF : 0;
-    if (want > 640u * 1024u)
-        want = 640u * 1024u;
-    while (want >= 64u * 1024u && !(ram = malloc(want)))
-        want -= 16u * 1024u;
-    *size = ram ? want : 0;
-    return ram;
+    want = free > HEAP_RESERVE ? (free - HEAP_RESERVE) & ~(uint32_t)0xFFF : 0;
+    if (want > 640u * 1024u + BIOS_SPACE)
+        want = 640u * 1024u + BIOS_SPACE;
+    while (want >= 2u * BIOS_SPACE && !(p = malloc(want)))
+        want -= 4096u;
+    *size = p ? want : 0;
+    return p;
+}
+
+/* A text line on the screen before the PC owns it. */
+static void screen_line(int row, const char *msg)
+{
+    unsigned i;
+    pc.cga.mode = 0x29;                 /* 80x25 text, video on */
+    for (i = 0; i < 80; i++) {
+        pc.vram[(row * 80 + i) * 2] = (uint8_t)(*msg ? *msg++ : ' ');
+        pc.vram[(row * 80 + i) * 2 + 1] = 0x07;
+    }
+}
+
+/* Where the ROM is in the loader's 64 KB BIOS space. A Gertie board image
+ * fills the whole F segment, the ROM at its top and FF (or 00) below it; a
+ * plain ROM file such as GLaBIOS's 8 KB sits at the start, zero-padded.
+ * Either way the ROM must end in a reset vector (EA = JMP FAR, 16 bytes from
+ * the end). Only the ROM itself takes RAM. */
+static int find_rom(const uint8_t *img, uint32_t *off, uint32_t *size)
+{
+    uint32_t first = 0, last = BIOS_SPACE;
+
+    if (img[BIOS_SPACE - 16] == 0xEA) {             /* F-segment image */
+        uint8_t fill = img[0];
+        while (first < BIOS_SPACE - 16 && img[first] == fill)
+            first++;
+        *off = first & ~(uint32_t)0xFFF;
+        *size = BIOS_SPACE - *off;
+        return 0;
+    }
+    while (last && !img[last - 1])
+        last--;
+    for (*size = 0x2000; *size < last; *size <<= 1)
+        ;
+    *off = 0;
+    return last && *size <= BIOS_SPACE && img[*size - 16] == 0xEA ? 0 : -1;
+}
+
+/* Start (or restart) the PC: BIOS and drive A: from GertieBoardLoader if it
+ * is serving on the link, else the ones built in. Like the Gertie board,
+ * a request the loader does not answer means "use your own". */
+static void boot(int power_on)
+{
+    pc_host_t host;
+    uint32_t off = 0, size = 0, ram_size, r;
+    uint8_t boot_sector[512];
+    char msg[96];
+
+    if (power_on) {                     /* the loader needs a moment to open the port */
+        uint64_t t0 = time_us_64();
+        screen_line(0, "picox86: waiting for GertieBoardLoader on the second USB serial port...");
+        while (!link_attached() && time_us_64() - t0 < LINK_WAIT_US &&
+               (tud_mounted() || time_us_64() - t0 < MOUNT_WAIT_US))
+            link_poll();
+    }
+
+    bios_linked = 0;
+    if (link_attached()) {
+        for (r = 1; r <= BIOS_SPACE / 512u; r++)
+            if (link_read(LINK_BIOS_CYL, 0, (uint8_t)r, pool + (r - 1) * 512u, LINK_SECTOR_US))
+                break;
+        if (r > BIOS_SPACE / 512u && find_rom(pool, &off, &size) == 0)
+            bios_linked = 1;
+        else if (r > BIOS_SPACE / 512u)
+            link_message("picox86: the loader's BIOS image has no reset vector; using the built-in BIOS");
+    }
+    if (bios_linked) {
+        memmove(pool + pool_size - size, pool + off, size);
+    } else {
+        size = (uint32_t)(picox86_bios_end - picox86_bios);
+        memcpy(pool + pool_size - size, picox86_bios, size);   /* runs from RAM */
+    }
+    bios_size = size;
+    ram_size = (pool_size - size) & ~(uint32_t)0x3FFF;      /* GLaBIOS counts 16 KB steps */
+    if (ram_size > 640u * 1024u)
+        ram_size = 640u * 1024u;
+    ram_kb = ram_size / 1024u;
+
+    memset(&host, 0, sizeof host);
+    host.disk_read = disk_read;
+    host.disk_write = disk_write;
+    host.speaker = speaker;
+    host.post_code = post_code;
+    host.link_out = link_out;
+    pc_init(&pc, &host, pool, ram_size, pool + pool_size - size, size, PICOX86_CPU_MODEL);
+    if (bios_linked)
+        pc_bios_writable(&pc);          /* the Gertie board runs its BIOS from RAM */
+    set_speed(speed_khz);
+
+    /* Drive A: the loader's image, sized by its boot sector like the Gertie
+     * BIOS does; else the built-in one. */
+    floppy_linked = 0;
+    if (link_attached() && link_read(0, 0, 1, boot_sector, LINK_SECTOR_US) == 0) {
+        uint32_t total = (uint32_t)boot_sector[19] | (uint32_t)boot_sector[20] << 8;
+        floppy_size = (boot_sector[11] | boot_sector[12] << 8) == 512 ? total * 512u : 0;
+        if (pc_insert_floppy(&pc, 0, floppy_size, 0)) {
+            floppy_size = 1474560;      /* no usable BPB: the widest XT-era geometry */
+            pc_insert_floppy(&pc, 0, floppy_size, 0);
+        }
+        floppy_linked = 1;
+    } else {
+        floppy_size = (uint32_t)(picox86_floppy_end - picox86_floppy);
+        if (floppy_size && pc_insert_floppy(&pc, 0, floppy_size, !PICOX86_FLOPPY_WRITES))
+            floppy_size = 0;
+    }
+
+    snprintf(msg, sizeof msg, "picox86: %lu KB RAM, BIOS %lu KB %s, A: %lu KB %s",
+             (unsigned long)ram_kb, (unsigned long)(size / 1024u),
+             bios_linked ? "from GertieBoardLoader" : "built in",
+             (unsigned long)(floppy_size / 1024u), floppy_linked ? "from GertieBoardLoader" : "built in");
+    printf("%s; Ctrl-] ? for commands\n", msg);
+    link_message(msg);
+    rep.t = pace_t0 = time_us_64();
+    rep.cycles = pace_c0 = 0;
 }
 
 int main(void)
 {
-    pc_host_t host;
-    uint8_t *ram;
-    uint32_t ram_size, bios_size = (uint32_t)(picox86_bios_end - picox86_bios);
-    uint8_t *bios;
-    uint64_t t0, c0;
-
     vreg_set_voltage(VREG_VSEL);
     sleep_ms(10);
     set_sys_clock_khz(DVI_TIMING.bit_clk_khz, true);
-    stdio_init_all();
+    tusb_init();                        /* the firmware owns TinyUSB (usb_descriptors.c); */
+    stdio_init_all();                   /* the SDK's USB stdio expects it running */
 
 #ifdef PICO_DEFAULT_LED_PIN
     gpio_init(PICO_DEFAULT_LED_PIN);
@@ -356,36 +533,17 @@ int main(void)
     dvi_init(&dvi0, next_striped_spin_lock_num(), next_striped_spin_lock_num());
     cga_render_init(&render, (const uint8_t *)VGA_ROM_F16, tmds_levels);
 
-    bios = malloc(bios_size);          /* the PC runs BIOS code a lot: not from flash */
-    if (bios)
-        memcpy(bios, picox86_bios, bios_size);
-    ram = alloc_ram(&ram_size);
-    ram_kb = ram_size / 1024u;
-    memset(&host, 0, sizeof host);
-    host.disk_read = disk_read;
-    host.disk_write = disk_write;
-    host.speaker = speaker;
-    host.post_code = post_code;
-    pc_init(&pc, &host, ram, ram_size, bios ? bios : picox86_bios, bios_size, PICOX86_CPU_MODEL);
-    set_speed(speed_khz);
-    floppy_size = (uint32_t)(picox86_floppy_end - picox86_floppy);
-    if (floppy_size && pc_insert_floppy(&pc, 0, floppy_size, !PICOX86_FLOPPY_WRITES))
-        floppy_size = 0;
-
     hw_set_bits(&bus_ctrl_hw->priority, BUSCTRL_BUS_PRIORITY_PROC1_BITS);
     multicore_launch_core1(core1_main);
 
-    printf("picox86: %lu KB RAM, BIOS %lu bytes, floppy %lu KB%s; Ctrl-] ? for commands\n",
-           (unsigned long)ram_kb, (unsigned long)bios_size, (unsigned long)(floppy_size / 1024u),
-           PICOX86_FLOPPY_WRITES ? "" : " (write-protected)");
-    if (!ram || !bios_size) {
-        printf("picox86: no %s\n", ram ? "BIOS" : "RAM");
+    pool = alloc_pool(&pool_size);
+    if (!pool) {
+        screen_line(0, "picox86: not enough RAM");
         for (;;)
-            tight_loop_contents();
+            link_poll();
     }
+    boot(1);
 
-    t0 = rep.t = time_us_64();
-    c0 = rep.cycles = 0;
     for (;;) {
         uint64_t start = time_us_64(), clocks = pc.cpu_clocks, ran, now, due;
 
@@ -409,15 +567,15 @@ int main(void)
                 poll_input();
                 sleep_ms(10);
             }
-            t0 = time_us_64();
-            c0 = pc.cycles;
+            pace_t0 = time_us_64();
+            pace_c0 = pc.cycles;
             continue;
         }
         /* Real time: wait until the wall clock catches up with the PC. */
-        due = t0 + (pc.cycles - c0) * 1000000u / PC_CPU_HZ;
+        due = pace_t0 + (pc.cycles - pace_c0) * 1000000u / PC_CPU_HZ;
         if (time_us_64() > due + MAX_BEHIND_US) {   /* too slow: let PC time slip */
-            t0 = time_us_64();
-            c0 = pc.cycles;
+            pace_t0 = time_us_64();
+            pace_c0 = pc.cycles;
         } else {
             busy_wait_until(from_us_since_boot(due));
         }

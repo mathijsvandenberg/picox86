@@ -60,6 +60,14 @@ static void map_memory(pc_t *pc)
             pc->bus.rd[a >> I8086_PAGE_SHIFT] = (uint8_t *)(uintptr_t)(pc->bios + (a - base));
 }
 
+void pc_bios_writable(pc_t *pc)
+{
+    uint32_t a, base = 0x100000u - pc->bios_size;
+    for (a = base; a < 0x100000u; a += I8086_PAGE_SIZE)
+        if ((a & (I8086_PAGE_SIZE - 1)) == 0)
+            pc->bus.wr[a >> I8086_PAGE_SHIFT] = pc->bus.rd[a >> I8086_PAGE_SHIFT];
+}
+
 /* ---- 8259A PIC ------------------------------------------------------------------ */
 
 /* Highest-priority unmasked request not blocked by one in service, or -1. */
@@ -409,7 +417,7 @@ static I8086_HOT uint8_t io_rd(void *ctx, uint16_t port)
     case 0x61: return pc->kbd.portb;
     case 0x62: return ppi_read_c(pc);
     case 0x3DA: return cga_status(pc);
-    case 0x3F4: case 0x3F5: return fdc_read(pc, port);
+    case 0x3F4: case 0x3F5: case 0x3F6: return fdc_read(pc, port);
     default: return 0xFF;
     }
 }
@@ -444,7 +452,7 @@ static I8086_HOT void io_wr(void *ctx, uint16_t port, uint8_t v)
     case 0xA0: pc->nmi_mask = v & 0x80; break;
     case 0x3D8: pc->cga.mode = v; break;
     case 0x3D9: pc->cga.color = v; break;
-    case 0x3F2: case 0x3F5: fdc_write(pc, port, v); break;
+    case 0x3F2: case 0x3F5: case 0x3F6: fdc_write(pc, port, v); break;
     default: break;
     }
 }

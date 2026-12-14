@@ -53,13 +53,15 @@ in and copy the UF2 onto the drive that appears.
   Other boards: `-DPICOX86_DVI_CONFIG=pico_sock_cfg` (Pico DVI Sock),
   `pimoroni_demo_hdmi_cfg`, ... (see `picox86/common_dvi_pin_configs.h`).
 - **Keyboard**: a serial terminal (PuTTY, Windows Terminal, minicom) on the
-  Pico's USB serial port. `-DPICOX86_STDIO_UART=ON` adds UART0 (GPIO 0 TX,
+  Pico's first USB serial port (the second is for GertieBoardLoader, below).
+  `-DPICOX86_STDIO_UART=ON` adds UART0 (GPIO 0 TX,
   GPIO 1 RX, 115200 baud); it is off because the picox86 board has its SPI
   flash on GPIO 0-3.
   Letters, Ctrl and Alt combinations, arrows, Home/End/PgUp/PgDn,
   Insert/Delete and F1-F12 arrive as XT keystrokes. **Ctrl-]** and a letter
   talk to the firmware: `d` prints the text screen on the terminal, `r`
-  resets the PC, `t` is the turbo button: it steps the CPU clock through
+  restarts the PC (fetching the BIOS and floppy from GertieBoardLoader again),
+  `t` is the turbo button: it steps the CPU clock through
   4.77, 8, 10, 16 MHz and max, `s` reports the clock, whether the PC keeps
   real time, and RAM.
 - **Speed**: the CPU loop and a copy of the BIOS run from RAM (from flash
@@ -70,10 +72,25 @@ in and copy the UF2 onto the drive that appears.
   as on many turbo XTs: GLaBIOS times a DMA check with CPU loops and fails
   it above ~15 MHz. `-DPICOX86_CPU_SPEED=10` (or 4.77, 8, 16) sets another
   power-on clock.
-- **RAM**: what is free after the firmware, in 16 KB steps: 416 KB on a
-  Pico 2, 160 KB on a Pico. FreeDOS boots on both, but its installer floppy
-  uses 141 KB of it, so on a Pico only ~19 KB is left for programs.
-- **Floppy**: write-protected, as it lives in flash. With
+- **GertieBoardLoader**: the Pico's second USB serial port speaks the Gertie
+  board's floppy link, so
+  [GertieBoardLoader](https://github.com/mathijsvandenberg/GertieBoardLoader)
+  serves picox86 as it serves the Gertie board: the BIOS from its BIOS slot
+  (fetched at power-on and on Ctrl-] r, mapped writable like the Gertie
+  board's PSRAM copy), drive A: sector by sector from its floppy image, writes
+  included, and the Gertie BIOS's POST messages in its log. Pick the
+  "picox86" cable in the loader; it raises DTR when it opens the port, which
+  is how picox86 knows it is there. At power-on picox86 waits up to 4 s for
+  it; without it, or if the loader does not answer, it boots the built-in
+  BIOS and floppy. The loader's BIOS can be a Gertie board image
+  (`gertieboard_picox86_bios.64k`, the Gertie BIOS built for picox86 by
+  `tools/mkbios_picox86.sh` in the gertieboard repository) or a plain ROM
+  such as GLaBIOS. The 765 does the Gertie BIOS's non-DMA transfers.
+- **RAM**: what is free after the firmware and the BIOS, in 16 KB steps:
+  416 KB on a Pico 2 (400 KB with the 24 KB Gertie BIOS), 160 KB on a Pico
+  (144 KB). FreeDOS's installer floppy needs 176 KB, so it boots on a Pico 2
+  only; DOS 3.3 fits a Pico with 115 KB free.
+- **Built-in floppy**: write-protected, as it lives in flash. With
   `-DPICOX86_FLOPPY_WRITES=ON` writes are saved into the flash copy
   (not yet tried on hardware). Another image: `-DPICOX86_FLOPPY=path`
   (720K and 1.44M fit; empty for no disk).
@@ -112,7 +129,9 @@ It ends with how fast this PC ran the emulated CPU (`\d` in `--keys` is
 Ctrl-Alt-Del).
 
 `--break SEG:OFF` stops at an address and prints the registers and the last
-32 instruction addresses; `--post` prints port 80h POST codes. The BIOS's
+32 instruction addresses; `--post` prints port 80h POST codes and the Gertie
+BIOS's POST messages (port 3F6). `--bios-rw` maps the BIOS writable, which
+the Gertie BIOS needs. The BIOS's
 `.lst` listings in `sw/glabios/` map addresses to its source. To try the
 Pico 2's setup: `--cpu 186 --ram 416 --readonly --mhz 16 --png screen.png`.
 
@@ -151,5 +170,7 @@ dropping the few that depend on 286-only behaviour.
 - Pico firmware: boots FreeDOS on a Pico 2 (the first version, which ran
   the CPU from flash, was too slow there). The faster version with the CPU
   loop in RAM is checked on a PC (FreeDOS at 4.77 to 60 MHz, warm reboots),
-  not yet on hardware; `Ctrl-] s` shows the speed it gets.
+  not yet on hardware; `Ctrl-] s` shows the speed it gets. The
+  GertieBoardLoader link (second USB serial port) is untested on hardware;
+  the Gertie BIOS for picox86 boots DOS 3.3 and FreeDOS in pcemu.
 - Not yet: hard disk, a USB keyboard, CGA graphics and the speaker in pcemu.

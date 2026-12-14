@@ -6,9 +6,15 @@
  * INT 13h floppy code, its POST seek test and DOS programs that talk to the
  * controller all work. Disk images are read through pc_host_t.
  *
+ * Data moves by DMA, or in non-DMA mode (SPECIFY with ND = 1) through the
+ * data register, as the Gertie board's BIOS and boot loader use it: the CPU
+ * polls the main status register and reads or writes 3F5 byte by byte.
+ * Port 3F6 passes bytes to pc_host_t.link_out (the Gertie board's debug
+ * window into its floppy link).
+ *
  * Simplifications: no data rates, gaps or timing beyond a short fixed delay
  * per command; the C/H/R of a command address the image directly; sectors are
- * always 512 bytes.
+ * always 512 bytes; no per-byte interrupts in non-DMA mode.
  */
 #include <string.h>
 #include "devices.h"
@@ -38,7 +44,101 @@ static void result(pc_fdc_t *f, int n)
     f->msr = n ? 0xD0 : 0x80;   /* RQM + DIO + busy while results are pending */
 }
 
-/* READ DATA / WRITE DATA: multi-sector, ends at DMA terminal count. */
+/* ---- non-DMA transfers ------------------------------------------------------- */
+
+static void pio_end(pc_t *pc, uint8_t st0, uint8_t st1)
+{
+    pc_fdc_t *f = &pc->fdc;
+    f->xfer = 0;
+    f->res[0] = st0;
+    f->res[1] = st1;
+    f->res[2] = 0;
+    f->res[3] = f->xc;
+    f->res[4] = f->xh;
+    f->res[5] = f->xr;
+    f->res[6] = f->xn;
+    f->msr = 0x10;                          /* executing */
+    finish(pc, BUSY_RESULT);
+}
+
+/* Start the sector at xc/xh/xr: read it into sec[], or wait for its bytes. */
+static void pio_sector(pc_t *pc)
+{
+    pc_fdc_t *f = &pc->fdc;
+    pc_fdd_t *dr = &f->fdd[f->xd];
+    unsigned head = (f->xst0 >> 2) & 1;
+
+    if (f->xc >= dr->cyls || head >= dr->heads || f->xr < 1 || f->xr > dr->spt || f->xn != 2) {
+        pio_end(pc, (uint8_t)(f->xst0 | 0x40), 0x04);   /* sector not found */
+        return;
+    }
+    f->xpos = 0;
+    if (f->xfer == 2) {
+        f->msr = 0xB0;                      /* RQM, execution, busy: CPU -> FDC */
+        return;
+    }
+    if (!pc->host.disk_read ||
+        pc->host.disk_read(pc->host.ctx, f->xd,
+                           ((uint32_t)f->xc * dr->heads + head) * dr->spt + (f->xr - 1u), f->sec, 1)) {
+        pio_end(pc, (uint8_t)(f->xst0 | 0x40), 0x20);   /* data error */
+        return;
+    }
+    f->msr = 0xF0;                          /* RQM, DIO, execution, busy: FDC -> CPU */
+}
+
+/* A whole sector went through: on to the next, or end at EOT. Without a
+ * terminal count that ends the command abnormally with End of Cylinder, as
+ * on a real 765. */
+static void pio_next(pc_t *pc)
+{
+    pc_fdc_t *f = &pc->fdc;
+
+    if (f->xr < f->xeot) {
+        f->xr++;
+    } else if (f->xmt && !(f->xst0 & 4)) {  /* multi-track: on to head 1 */
+        f->xr = 1;
+        f->xh = 1;
+        f->xst0 |= 4;
+    } else {
+        f->xr = 1;
+        f->xc++;
+        pio_end(pc, (uint8_t)(f->xst0 | 0x40), 0x80);
+        return;
+    }
+    pio_sector(pc);
+}
+
+static uint8_t pio_read(pc_t *pc)
+{
+    pc_fdc_t *f = &pc->fdc;
+    uint8_t v = f->sec[f->xpos++];
+    if (f->xpos >= sizeof f->sec)
+        pio_next(pc);
+    return v;
+}
+
+static void pio_write(pc_t *pc, uint8_t v)
+{
+    pc_fdc_t *f = &pc->fdc;
+    pc_fdd_t *dr = &f->fdd[f->xd];
+    unsigned head = (f->xst0 >> 2) & 1;
+
+    f->sec[f->xpos++] = v;
+    if (f->xpos < sizeof f->sec)
+        return;
+    if (!pc->host.disk_write ||
+        pc->host.disk_write(pc->host.ctx, f->xd,
+                            ((uint32_t)f->xc * dr->heads + head) * dr->spt + (f->xr - 1u), f->sec, 1)) {
+        pio_end(pc, (uint8_t)(f->xst0 | 0x40), 0x20);
+        return;
+    }
+    pio_next(pc);
+}
+
+/* ---- commands ------------------------------------------------------------------ */
+
+/* READ DATA / WRITE DATA: multi-sector, ends at DMA terminal count (or, in
+ * non-DMA mode, at EOT). */
 static void read_write(pc_t *pc, int write)
 {
     pc_fdc_t *f = &pc->fdc;
@@ -56,6 +156,18 @@ static void read_write(pc_t *pc, int write)
     } else if (write && dr->wp) {
         st0 |= 0x40;
         st1 |= 0x02;                        /* not writable */
+    } else if (f->nd) {                     /* non-DMA: the CPU moves the bytes */
+        f->xfer = (uint8_t)(write ? 2 : 1);
+        f->xd = (uint8_t)d;
+        f->xmt = (uint8_t)mt;
+        f->xc = (uint8_t)c;
+        f->xh = (uint8_t)h;
+        f->xr = (uint8_t)r;
+        f->xn = (uint8_t)n;
+        f->xeot = (uint8_t)eot;             /* exactly: the CPU counts the bytes */
+        f->xst0 = st0;
+        pio_sector(pc);
+        return;
     } else {
         /* An XT BIOS's parameter table says 9 sectors per track; let the
          * multi-sector loop run to the real end of track of bigger media. */
@@ -172,6 +284,7 @@ static void execute(pc_t *pc)
 
     switch (f->cmd[0] & 0x1F) {
     case 0x03: /* SPECIFY */
+        f->nd = f->cmd[2] & 1;
         result(f, 0);
         break;
     case 0x04: /* SENSE DRIVE STATUS -> ST3 */
@@ -262,6 +375,10 @@ uint8_t fdc_read(pc_t *pc, uint16_t port)
 
     if (port == 0x3F4)
         return f->msr;
+    if (port == 0x3F6)
+        return 0x00;                    /* link window: always room */
+    if (f->xfer == 1)
+        return pio_read(pc);
     if (!f->nres)
         return 0xFF;
     v = f->res[f->res_pos++];
@@ -279,7 +396,7 @@ void fdc_write(pc_t *pc, uint16_t port, uint8_t v)
         f->dor = v;
         if (!(v & 0x04)) {              /* reset asserted */
             f->msr = 0;
-            f->ncmd = f->nres = 0;
+            f->ncmd = f->nres = f->xfer = 0;
             f->busy = BUSY_NONE;
             f->sense_pending = f->reset_sense = 0;
         } else if (!(old & 0x04)) {     /* reset released: interrupt follows */
@@ -288,7 +405,16 @@ void fdc_write(pc_t *pc, uint16_t port, uint8_t v)
         }
         return;
     }
-    if (!(f->dor & 0x04) || f->nres || f->busy == BUSY_RESULT)
+    if (port == 0x3F6) {
+        if (pc->host.link_out)
+            pc->host.link_out(pc->host.ctx, v);
+        return;
+    }
+    if (f->xfer == 2 && (f->dor & 0x04)) {
+        pio_write(pc, v);
+        return;
+    }
+    if (!(f->dor & 0x04) || f->nres || f->busy == BUSY_RESULT || f->xfer)
         return;                         /* in reset, or not expecting a byte */
     if (f->ncmd == 0) {
         f->cmd_len = cmd_len[v & 0x1F];
@@ -313,7 +439,7 @@ void fdc_reset(pc_t *pc)
     int i;
     f->dor = 0;
     f->msr = 0;
-    f->ncmd = f->nres = f->res_pos = 0;
+    f->ncmd = f->nres = f->res_pos = f->xfer = f->nd = 0;
     f->busy = BUSY_NONE;
     f->sense_pending = f->reset_sense = 0;
     for (i = 0; i < PC_FLOPPIES; i++) {

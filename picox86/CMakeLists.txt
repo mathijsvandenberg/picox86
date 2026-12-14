@@ -138,11 +138,13 @@ endif()
 add_executable(picox86
 	firmware.c
 	cga_render.c
+	link.c
+	usb_descriptors.c
 	tmds_encode_font_2bpp.S
 	${CMAKE_CURRENT_BINARY_DIR}/blobs.S
 	)
 target_include_directories(picox86 PRIVATE ${CMAKE_CURRENT_LIST_DIR})
-set_source_files_properties(firmware.c PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
+set_source_files_properties(firmware.c link.c usb_descriptors.c PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
 # Core 1 must not reach flash: keep GCC from turning copy loops into memcpy.
 set_source_files_properties(cga_render.c PROPERTIES
 	COMPILE_OPTIONS "-Wall;-Wextra;-fno-tree-loop-distribute-patterns")
@@ -160,6 +162,10 @@ target_compile_definitions(picox86 PRIVATE
 	PICO_CORE1_STACK_SIZE=0x400
 	# firmware.c sizes the PC's RAM by trying malloc
 	PICO_MALLOC_PANIC=0
+	# usb_descriptors.c owns TinyUSB (two serial ports); keep the SDK's reset
+	# interface and 1200-baud reset, which it only enables for its own
+	PICO_STDIO_USB_ENABLE_RESET_VIA_VENDOR_INTERFACE=1
+	PICO_STDIO_USB_ENABLE_RESET_VIA_BAUD_RATE=1
 	)
 
 target_link_libraries(picox86
@@ -169,10 +175,13 @@ target_link_libraries(picox86
 	hardware_flash
 	hardware_pwm
 	hardware_sync
+	tinyusb_device
 	libdvi
 	machine)
 
-# Keyboard and console: USB serial, and UART0 on GPIO 0/1 if asked for
+# Keyboard and console: USB serial port 1 (the SDK's stdio, on our TinyUSB
+# setup: tusb_config.h, usb_descriptors.c), and UART0 on GPIO 0/1 if asked
+# for. USB serial port 2 is the GertieBoardLoader link (link.c).
 pico_enable_stdio_usb(picox86 1)
 if(PICOX86_STDIO_UART)
 	pico_enable_stdio_uart(picox86 1)
