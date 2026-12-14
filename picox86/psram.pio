@@ -1,0 +1,13 @@
+; psram.pio - SPI mode 0 for the picox86 board's PSRAM (APS6404L).
+;
+; One bit per 4 PIO cycles. MOSI changes while SCK is low and the PSRAM
+; takes it on the rising edge; the PSRAM changes MISO after the falling edge,
+; so MISO is sampled late in the high phase. Bytes come and go through the
+; FIFOs, 8 bits at a time (autopull/autopush, MSB first): with nothing to
+; send the program waits at "out" with SCK low, and CS is the CPU's.
+
+.program psram_spi
+.side_set 1
+    out pins, 1     side 0 [1]
+    nop             side 1
+    in  pins, 1     side 1

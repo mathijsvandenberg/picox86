@@ -9,7 +9,10 @@
  * Text modes use the 8x16 VGA font, so 25 rows fill 400 lines; graphics
  * lines are doubled to 400. The 40 lines above and below show the border.
  * Supported: 80x25 and 40x25 text (16 colours, blink, cursor), 320x200 in
- * 4 colours (both palettes, intensity, the mode 5 palette) and 640x200 mono.
+ * 4 colours (both palettes, intensity, the mode 5 palette) and 640x200 mono;
+ * with an EGA attached, its 320x200 and 640x200 16-colour modes (0Dh, 0Eh):
+ * start address, offset (row stride), pel panning, plane enable and the
+ * 16-of-64 palette, which RGB222 also covers exactly.
  *
  * On the Pico this runs on core 1 while core 0 may be writing flash, so all
  * of it lives in RAM and it calls nothing in flash (no division, no libc).
@@ -39,6 +42,16 @@ typedef struct {
     uint32_t level[4];         /* TMDS word for 2 pixels at level 0-3 */
     uint16_t attr[256];        /* this frame: attribute to 3 lane nibbles */
     const uint8_t *vram;       /* the machine's CGA memory */
+    /* EGA */
+    uint32_t spread[256];      /* a plane byte's 8 pixels: pixel j (bit 7-j) in nibble j */
+    uint32_t ega_word[3][16];  /* 320 wide: per lane, colour index to a doubled pixel */
+    uint32_t ega_lo[3][16];    /* 640 wide: per lane, as the word's first symbol */
+    uint32_t ega_hi[3][16];    /*           ... and as its second */
+    uint8_t  px[81 * 8];       /* scratch: one line's colour indices */
+    const uint32_t *planes;
+    uint32_t ega_mask;
+    uint16_t ega_start, ega_stride;
+    uint8_t  ega_pel, ega_wide;
     uint32_t frame;
     uint16_t start;            /* CRTC start address */
     uint16_t cursor_mask;      /* font lines the cursor covers */

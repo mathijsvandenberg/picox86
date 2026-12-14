@@ -139,12 +139,14 @@ add_executable(picox86
 	firmware.c
 	cga_render.c
 	link.c
+	psram.c
 	usb_descriptors.c
 	tmds_encode_font_2bpp.S
 	${CMAKE_CURRENT_BINARY_DIR}/blobs.S
 	)
 target_include_directories(picox86 PRIVATE ${CMAKE_CURRENT_LIST_DIR})
-set_source_files_properties(firmware.c link.c usb_descriptors.c PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
+set_source_files_properties(firmware.c link.c psram.c usb_descriptors.c PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
+pico_generate_pio_header(picox86 ${CMAKE_CURRENT_LIST_DIR}/psram.pio)
 # Core 1 must not reach flash: keep GCC from turning copy loops into memcpy.
 set_source_files_properties(cga_render.c PROPERTIES
 	COMPILE_OPTIONS "-Wall;-Wextra;-fno-tree-loop-distribute-patterns")
@@ -175,6 +177,7 @@ target_link_libraries(picox86
 	hardware_flash
 	hardware_pwm
 	hardware_sync
+	hardware_pio
 	tinyusb_device
 	libdvi
 	machine)

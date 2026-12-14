@@ -39,7 +39,10 @@ target_link_libraries(term_test PRIVATE machine)
 add_executable(clock_test clock_test.c)
 target_link_libraries(clock_test PRIVATE machine)
 
-set(warn_targets i8086 machine screenshot sst_runner pcemu cga_test term_test clock_test)
+add_executable(ega_test ega_test.c)
+target_link_libraries(ega_test PRIVATE screenshot)
+
+set(warn_targets i8086 machine screenshot sst_runner pcemu cga_test term_test clock_test ega_test)
 if(MSVC)
     foreach(t ${warn_targets})
         target_compile_options(${t} PRIVATE /W4)
@@ -55,6 +58,7 @@ enable_testing()
 add_test(NAME cga_render COMMAND cga_test)
 add_test(NAME term_keys COMMAND term_test)
 add_test(NAME cpu_clock COMMAND clock_test)
+add_test(NAME ega_render COMMAND ega_test)
 
 # ctest runs the CPU suites when they have been downloaded (tests/fetch_*.py).
 set(SST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../tests/sst/v2" CACHE PATH "SingleStepTests 8088 v2 folder")

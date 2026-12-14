@@ -15,16 +15,27 @@
 
 /* ---- memory ------------------------------------------------------------------ */
 
+/* Pages without a host pointer: paged RAM that is not mapped, the EGA
+ * window, the BIOS's partial pages. */
 static I8086_HOT uint8_t mem_rd_slow(void *ctx, uint32_t a)
 {
     pc_t *pc = ctx;
     uint32_t base = 0x100000u - pc->bios_size;
+    if (a < pc->ram_size && pc->paging.frames)
+        return paging_map(pc, a >> 12, 0)[a & 0xFFFu];
+    if ((a >> 16) == 0xA && pc_ega_graphics(pc))
+        return ega_mem_read(pc, a & 0xFFFFu);
     return a >= base ? pc->bios[a - base] : 0xFF;   /* open bus */
 }
 
 static I8086_HOT void mem_wr_slow(void *ctx, uint32_t a, uint8_t v)
 {
-    (void)ctx; (void)a; (void)v;                       /* ROM or nothing there */
+    pc_t *pc = ctx;
+    if (a < pc->ram_size && pc->paging.frames)
+        paging_map(pc, a >> 12, 1)[a & 0xFFFu] = v;
+    else if ((a >> 16) == 0xA && pc_ega_graphics(pc))
+        ega_mem_write(pc, a & 0xFFFFu, v);
+    /* else ROM or nothing there */
 }
 
 uint8_t pc_mem_rd(pc_t *pc, uint32_t a)
@@ -42,6 +53,8 @@ void pc_mem_wr(pc_t *pc, uint32_t a, uint8_t v)
     p = pc->bus.wr[a >> I8086_PAGE_SHIFT];
     if (p)
         p[a & (I8086_PAGE_SIZE - 1)] = v;
+    else
+        mem_wr_slow(pc, a, v);
 }
 
 static void map_memory(pc_t *pc)
@@ -51,7 +64,7 @@ static void map_memory(pc_t *pc)
 
     for (p = 0; p < I8086_PAGES; p++)
         pc->bus.rd[p] = pc->bus.wr[p] = NULL;
-    for (a = 0; a + I8086_PAGE_SIZE <= pc->ram_size; a += I8086_PAGE_SIZE)
+    for (a = 0; pc->ram && a + I8086_PAGE_SIZE <= pc->ram_size; a += I8086_PAGE_SIZE)
         pc->bus.rd[a >> I8086_PAGE_SHIFT] = pc->bus.wr[a >> I8086_PAGE_SHIFT] = pc->ram + a;
     for (p = 0xB8; p <= 0xBF; p++) /* 16 KB of CGA RAM, mirrored at BC000 */
         pc->bus.rd[p] = pc->bus.wr[p] = pc->vram + ((p - 0xB8) & 3) * I8086_PAGE_SIZE;
@@ -416,9 +429,14 @@ static I8086_HOT uint8_t io_rd(void *ctx, uint16_t port)
     case 0x60: return pc->kbd.data;
     case 0x61: return pc->kbd.portb;
     case 0x62: return ppi_read_c(pc);
-    case 0x3DA: return cga_status(pc);
+    case 0x3DA:
+        pc->ega.ac_flip = 0;            /* the EGA attribute flip-flop: index next */
+        return cga_status(pc);
     case 0x3F4: case 0x3F5: case 0x3F6: return fdc_read(pc, port);
-    default: return 0xFF;
+    default:
+        if (port >= 0x3C0 && port <= 0x3CF && pc->ega.planes)
+            return ega_io_read(pc, port);
+        return 0xFF;
     }
 }
 
@@ -433,7 +451,7 @@ static I8086_HOT void io_wr(void *ctx, uint16_t port, uint8_t v)
     if (port >= 0x3D0 && port <= 0x3D7) {
         if (!(port & 1))
             pc->cga.index = v & 0x1F;
-        else if (pc->cga.index < 18)
+        else
             pc->cga.reg[pc->cga.index] = v;
         return;
     }
@@ -453,7 +471,10 @@ static I8086_HOT void io_wr(void *ctx, uint16_t port, uint8_t v)
     case 0x3D8: pc->cga.mode = v; break;
     case 0x3D9: pc->cga.color = v; break;
     case 0x3F2: case 0x3F5: case 0x3F6: fdc_write(pc, port, v); break;
-    default: break;
+    default:
+        if (port >= 0x3C0 && port <= 0x3CF && pc->ega.planes)
+            ega_io_write(pc, port, v);
+        break;
     }
 }
 
@@ -562,10 +583,13 @@ void pc_reset(pc_t *pc)
     pc->dma.mask = 0x0F;
     memset(&pc->kbd, 0, sizeof pc->kbd);
     memset(&pc->cga, 0, sizeof pc->cga);
+    pc->cga.reg[0x13] = 0x14;           /* EGA offset: mode 0Dh's 40 bytes, as the
+                                           Gertie board's CRTC powers up */
     pc->nmi_mask = 0;
     pc->error = 0;
     pit_reset(pc);
     fdc_reset(pc);
+    ega_reset(pc);
     pic_update(pc);
     pc_schedule(pc);
     pc->posting = 0;                    /* the CPU starts in the self-test */

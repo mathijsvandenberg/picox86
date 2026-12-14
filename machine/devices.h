@@ -23,6 +23,16 @@ void     pit_write(pc_t *pc, uint16_t port, uint8_t v);
 void     pit_gate(pc_t *pc, int ch, int level);
 uint64_t pit_next_event(const pc_t *pc);
 
+/* paging.c: map page p (resident or paged in) and return it */
+uint8_t *paging_map(pc_t *pc, unsigned p, int write);
+
+/* ega.c */
+void    ega_reset(pc_t *pc);
+uint8_t ega_mem_read(pc_t *pc, uint32_t off);
+void    ega_mem_write(pc_t *pc, uint32_t off, uint8_t v);
+uint8_t ega_io_read(pc_t *pc, uint16_t port);
+void    ega_io_write(pc_t *pc, uint16_t port, uint8_t v);
+
 /* fdc.c: NEC 765 */
 void    fdc_reset(pc_t *pc);
 uint8_t fdc_read(pc_t *pc, uint16_t port);

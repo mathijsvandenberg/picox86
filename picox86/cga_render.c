@@ -26,7 +26,7 @@
 #define RAM_DATA
 #endif
 
-enum { K_BLANK, K_TEXT, K_GFX320, K_GFX640 };
+enum { K_BLANK, K_TEXT, K_GFX320, K_GFX640, K_EGA };
 
 /* CGA colour -> RGB222: red in bits 5:4, green 3:2, blue 1:0 (lanes 2, 1, 0) */
 static uint8_t RAM_DATA rgb222[16] = {
@@ -45,6 +45,12 @@ static unsigned RAM_FUNC(cell_colours)(unsigned fg, unsigned bg)
     for (lane = 0; lane < 3; lane++)
         v |= (((f >> (2 * lane)) & 3) | (((b >> (2 * lane)) & 3) << 2)) << (4 * lane);
     return v;
+}
+
+/* EGA colour rgbRGB (primary 2/3, secondary 1/3) -> level 0-3 of a lane. */
+static unsigned RAM_FUNC(ega_level)(unsigned c, unsigned lane)
+{
+    return (((c >> lane) & 1) << 1) | ((c >> (lane + 3)) & 1);
 }
 
 static void RAM_FUNC(fill_cells)(uint32_t row[3][10], unsigned v)
@@ -81,7 +87,15 @@ void cga_render_init(cga_render_t *r, const uint8_t *font, const uint32_t level[
         r->zero[c] = 0;
     for (c = 0; c < 4; c++)
         r->level[c] = level[c];
+    for (c = 0; c < 256; c++) {            /* pixel j of a plane byte is bit 7-j */
+        uint32_t n = 0;
+        for (b = 0; b < 8; b++)
+            if (c & (0x80u >> b))
+                n |= 1u << (4 * b);
+        r->spread[c] = n;
+    }
     r->vram = 0;
+    r->planes = 0;
     r->frame = 0;
     r->kind = K_BLANK;
     r->cursor_on = 0;
@@ -178,6 +192,74 @@ static void RAM_FUNC(frame_text)(cga_render_t *r, const pc_cga_t *g, const uint8
     }
 }
 
+/* EGA graphics: this frame's palette (through the plane enable mask), the
+ * overscan border, and where the picture starts. */
+static void RAM_FUNC(frame_ega)(cga_render_t *r, const pc_t *pc)
+{
+    const pc_ega_t *e = &pc->ega;
+    unsigned c, lane, border = 0, enable = e->ac[0x12] & 15;
+
+    r->planes = e->planes;
+    r->ega_mask = e->mask;
+    r->ega_start = (uint16_t)(((unsigned)pc->cga.reg[12] << 8) | pc->cga.reg[13]);
+    r->ega_stride = (uint16_t)(pc->cga.reg[0x13] * 2u);
+    r->ega_pel = e->ac[0x13] & 7;
+    /* 640 pixels only when set up as mode 0Eh (8-dot clock, not halved):
+     * software written for the Gertie board sets mode 0Dh without SEQ 1 */
+    r->ega_wide = (e->seq[1] & 0x09) == 0x01;
+    for (c = 0; c < 16; c++) {
+        unsigned col = e->ac[c & enable] & 0x3F;
+        for (lane = 0; lane < 3; lane++) {
+            uint32_t w = r->level[ega_level(col, lane)];
+            r->ega_word[lane][c] = w;
+            r->ega_lo[lane][c] = w & 0x3FFu;
+            r->ega_hi[lane][c] = w & (0x3FFu << 10);
+        }
+    }
+    for (lane = 0; lane < 3; lane++) {
+        unsigned l = ega_level(e->ac[0x11] & 0x3F, lane);
+        border |= (l | l << 2) << (4 * lane);
+    }
+    fill_cells(r->border, border);
+}
+
+/* One EGA line: the four planes' bytes to colour indices, then TMDS words. */
+static void RAM_FUNC(line_ega)(cga_render_t *r, unsigned ys, uint32_t *tmds)
+{
+    uint32_t *o0 = tmds, *o1 = tmds + CGA_WORDS, *o2 = tmds + 2 * CGA_WORDS;
+    const uint32_t *planes = r->planes;
+    unsigned base = r->ega_start + ys * r->ega_stride, mask = r->ega_mask;
+    unsigned bytes = r->ega_wide ? 81 : 41, c, x;
+    uint8_t *px = r->px;
+
+    for (c = 0; c < bytes; c++) {
+        uint32_t w = planes[(base + c) & mask];
+        uint32_t n = r->spread[w & 0xFF] | r->spread[(w >> 8) & 0xFF] << 1 |
+                     r->spread[(w >> 16) & 0xFF] << 2 | r->spread[w >> 24] << 3;
+        px[0] = n & 15;         px[1] = (n >> 4) & 15;
+        px[2] = (n >> 8) & 15;  px[3] = (n >> 12) & 15;
+        px[4] = (n >> 16) & 15; px[5] = (n >> 20) & 15;
+        px[6] = (n >> 24) & 15; px[7] = n >> 28;
+        px += 8;
+    }
+    px = r->px + r->ega_pel;
+    if (!r->ega_wide) {
+        for (x = 0; x < 320; x++) {        /* each pixel doubled: one word */
+            unsigned i = px[x];
+            o0[x] = r->ega_word[0][i];
+            o1[x] = r->ega_word[1][i];
+            o2[x] = r->ega_word[2][i];
+        }
+    } else {
+        for (x = 0; x < 320; x++) {        /* two pixels to a word */
+            unsigned a = px[2 * x], b = px[2 * x + 1];
+            o0[x] = r->ega_lo[0][a] | r->ega_hi[0][b];
+            o1[x] = r->ega_lo[1][a] | r->ega_hi[1][b];
+            o2[x] = r->ega_lo[2][a] | r->ega_hi[2][b];
+        }
+    }
+}
+
 void RAM_FUNC(cga_render_frame)(cga_render_t *r, const pc_t *pc)
 {
     const pc_cga_t *g = &pc->cga;
@@ -187,7 +269,10 @@ void RAM_FUNC(cga_render_frame)(cga_render_t *r, const pc_t *pc)
     r->vram = pc->vram;
     r->start = (uint16_t)((((unsigned)g->reg[12] << 8) | g->reg[13]) & 0x3FFF);
     r->cursor_on = 0;
-    if (!(mode & 8)) {                     /* video disabled */
+    if (pc->ega.planes && (pc->ega.gc[6] & 1) && (pc->ega.gc[6] & 0x0C) == 0x04) {
+        r->kind = K_EGA;                   /* EGA graphics at A0000 (pc_ega_graphics) */
+        frame_ega(r, pc);
+    } else if (!(mode & 8)) {              /* video disabled */
         r->kind = K_BLANK;
         fill_cells(r->border, 0);
     } else if ((mode & 2) && (mode & 0x10)) {
@@ -260,6 +345,10 @@ void RAM_FUNC(cga_render_line)(cga_render_t *r, unsigned y, uint32_t *tmds)
         } else {
             /* graphics: line ys of 200; even lines at 0000, odd at 2000 */
             unsigned ys = v >> 1, c;
+            if (r->kind == K_EGA) {
+                line_ega(r, ys, tmds);
+                return;
+            }
             unsigned base = ((unsigned)r->start << 1) + (ys >> 1) * 80;
             const uint8_t *bank = r->vram + ((ys & 1) << 13);
             if (r->kind == K_GFX320) {

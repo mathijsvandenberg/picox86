@@ -16,6 +16,7 @@
  * checks with CPU loops (GLaBIOS's DMA check fails above ~15 MHz with 416 KB).
  *
  * Memory map:  00000-(RAM)   conventional RAM, supplied by the platform
+ *              A0000-AFFFF   EGA bit planes, if attached and mapped there
  *              B8000-BFFFF   CGA 16 KB video RAM (mirrored at BC000)
  *              (1M - size)   BIOS ROM, e.g. GLaBIOS (8 KB at FE000)
  *              anything else reads FF, writes are dropped
@@ -49,6 +50,10 @@ typedef struct pc_host {
      * window into the floppy controller's serial link to its host program,
      * and its BIOS writes whole, framed POST messages there. */
     void (*link_out)(void *ctx, uint8_t byte);
+    /* Paged RAM (pc_use_paging): the store holding the PC's RAM, e.g. PSRAM.
+     * addr and len are multiples of 4 KB. */
+    void (*ram_read)(void *ctx, uint32_t addr, uint8_t *buf, uint32_t len);
+    void (*ram_write)(void *ctx, uint32_t addr, const uint8_t *buf, uint32_t len);
     /* Optional, for debugging: called before every instruction. */
     void (*trace)(void *ctx, const struct pc *pc);
 } pc_host_t;
@@ -89,9 +94,19 @@ typedef struct {               /* 8255 PPI port B + XT keyboard interface */
 } pc_kbd_t;
 
 typedef struct {               /* CGA: 6845 CRTC + mode/colour registers */
-    uint8_t index, reg[18];
+    uint8_t index, reg[32];    /* 0-17 the 6845's; up to 18h an EGA's CRTC */
     uint8_t mode, color;
 } pc_cga_t;
+
+typedef struct {               /* EGA beside the CGA (ega.c) */
+    uint32_t *planes;          /* one word per offset, plane n in byte n; NULL: no EGA */
+    uint32_t mask;             /* bytes per plane - 1 */
+    uint32_t latch;            /* the four latches */
+    uint8_t  seq_index, seq[5];
+    uint8_t  gc_index, gc[9];
+    uint8_t  ac_index, ac_flip, ac[0x14];
+    uint8_t  misc;
+} pc_ega_t;
 
 typedef struct {               /* one floppy drive */
     uint8_t  present;          /* the drive exists (seeks work without a disk) */
@@ -114,6 +129,18 @@ typedef struct {               /* NEC 765 floppy controller */
     uint16_t xpos;             /* next byte of sec[] */
     uint8_t  sec[512];
 } pc_fdc_t;
+
+#define PC_MAX_FRAMES 255
+
+typedef struct {               /* paged RAM (paging.c) */
+    uint8_t *frames;           /* nframes x 4 KB of host memory */
+    uint16_t nframes, hand;    /* hand: the clock's */
+    uint8_t  frame_of[160];    /* PC page -> frame + 1, 0 = not resident */
+    uint8_t  stored[160];      /* the page has been written to the store */
+    uint8_t  page_of[PC_MAX_FRAMES];   /* frame -> PC page + 1, 0 = free */
+    uint8_t  dirty[PC_MAX_FRAMES], ref[PC_MAX_FRAMES];
+    uint32_t faults, soft, writebacks; /* page-ins, remaps, page-outs */
+} pc_paging_t;
 
 /* ---- the machine ---------------------------------------------------------- */
 
@@ -148,7 +175,9 @@ typedef struct pc {
     pc_dma_t    dma;
     pc_kbd_t    kbd;
     pc_cga_t    cga;
+    pc_ega_t    ega;
     pc_fdc_t    fdc;
+    pc_paging_t paging;
 } pc_t;
 
 /* Set up the machine. ram_size: multiple of 4 KB, up to 640 KB. The BIOS
@@ -184,6 +213,23 @@ uint32_t pc_run(pc_t *pc, uint32_t clocks);
  * queue drops it; pc_key_room() says how many more fit. */
 void pc_key(pc_t *pc, uint8_t scancode);
 int  pc_key_room(const pc_t *pc);
+
+/* Keep the PC's RAM (pc_init's ram_size, with ram = NULL) in the host's
+ * backing store (pc_host_t.ram_read/ram_write), through nframes 4 KB frames
+ * of host memory used as a cache, paged on demand: the PC can have 640 KB
+ * where the host has less. nframes: 8 to PC_MAX_FRAMES. Call after
+ * pc_init(); pc_init() ends it. */
+void pc_use_paging(pc_t *pc, uint8_t *frames, unsigned nframes);
+
+/* Give the PC an EGA beside its CGA, as on the Gertie board: its registers
+ * and planes (bytes_per_plane a power of two, 16-64 KB; 64 KB is a 256 KB
+ * EGA). planes: 4 * bytes_per_plane bytes, one word per offset. The BIOS
+ * must drive it (the Gertie BIOS's INT 10h does mode 0Dh). Kept across
+ * pc_reset(). */
+void pc_attach_ega(pc_t *pc, uint32_t *planes, uint32_t bytes_per_plane);
+
+/* Is the EGA showing graphics from its planes (not the CGA)? */
+int  pc_ega_graphics(const pc_t *pc);
 
 /* CGA status, for renderers: text columns (40/80) or 0 in graphics modes,
  * start address of the visible page and cursor position (word offsets in

@@ -46,6 +46,7 @@
 #include "term.h"
 #include "cga_render.h"
 #include "link.h"
+#include "psram.h"
 
 #define _IMG_ASSET_SECTION ".rodata"   /* keep the font source in flash */
 #include "VGA_ROM_F16.h"
@@ -75,6 +76,7 @@
 #define MOUNT_WAIT_US 1500000               /* ... unless USB has no host at all */
 #define LINK_SECTOR_US 1000000              /* one sector over the link */
 #define BIOS_SPACE    0x10000               /* the loader's BIOS: 64 KB on cylinder FF */
+#define MIN_LEFT      (128u * 1024u)        /* RAM or paging frames an EGA must leave */
 
 /* blobs.S */
 extern const uint8_t picox86_bios[], picox86_bios_end[];
@@ -97,6 +99,9 @@ static uint8_t *pool;                       /* the PC's RAM, its BIOS at the end
 static uint32_t pool_size;
 static uint32_t bios_size;
 static int bios_linked, floppy_linked;      /* from GertieBoardLoader, not built in */
+static bool psram_ok;                       /* the PC's RAM is in the PSRAM, paged */
+static unsigned nframes;                    /* ... through this many 4 KB frames */
+static uint32_t ega_bytes;                  /* the EGA's planes, 0 = no EGA */
 static uint64_t pace_t0, pace_c0;           /* real-time pacing: start of the count */
 
 static void boot(int power_on);
@@ -217,6 +222,19 @@ static int disk_write(void *ctx, int drive, uint32_t lba, const uint8_t *buf, un
 }
 #endif
 
+/* Paged RAM: the PSRAM holds the PC's 640 KB. */
+static void ram_read(void *ctx, uint32_t addr, uint8_t *buf, uint32_t len)
+{
+    (void)ctx;
+    psram_read(addr, buf, len);
+}
+
+static void ram_write(void *ctx, uint32_t addr, const uint8_t *buf, uint32_t len)
+{
+    (void)ctx;
+    psram_write(addr, buf, len);
+}
+
 /* Port 3F6: the Gertie BIOS's POST messages, framed, straight down the link. */
 static void link_out(void *ctx, uint8_t b)
 {
@@ -305,6 +323,11 @@ static void report(void)
     printf("%s, %u%% of real time, core 0 busy %u%%, POST %02X\n",
            pc.cpu_hz != pc.turbo_hz ? " (BIOS self-test)" : speed_khz ? "" : " (max)",
            (unsigned)(real * 100u / dt), (unsigned)(rep.busy * 100u / dt), last_post);
+    printf("picox86: %s\n", psram_status());
+    if (psram_ok)
+        printf("picox86: RAM paged through %u frames: %lu page-ins, %lu page-outs, %lu remaps\n",
+               nframes, (unsigned long)pc.paging.faults, (unsigned long)pc.paging.writebacks,
+               (unsigned long)pc.paging.soft);
     printf("picox86: BIOS %lu KB %s, A: %lu KB %s; GertieBoardLoader %s\n",
            (unsigned long)(bios_size / 1024u), bios_linked ? "from GertieBoardLoader" : "built in",
            (unsigned long)(floppy_size / 1024u), floppy_linked ? "from GertieBoardLoader" : "built in",
@@ -436,9 +459,9 @@ static int find_rom(const uint8_t *img, uint32_t *off, uint32_t *size)
 static void boot(int power_on)
 {
     pc_host_t host;
-    uint32_t off = 0, size = 0, ram_size, r;
+    uint32_t off = 0, size = 0, ram_size, r, top;
     uint8_t boot_sector[512];
-    char msg[96];
+    char msg[160];
 
     if (power_on) {                     /* the loader needs a moment to open the port */
         uint64_t t0 = time_us_64();
@@ -465,9 +488,26 @@ static void boot(int power_on)
         memcpy(pool + pool_size - size, picox86_bios, size);   /* runs from RAM */
     }
     bios_size = size;
-    ram_size = (pool_size - size) & ~(uint32_t)0x3FFF;      /* GLaBIOS counts 16 KB steps */
-    if (ram_size > 640u * 1024u)
+
+    /* The pool, top down: the BIOS, the EGA planes, then the PC's RAM - or,
+     * with the PSRAM holding the RAM, the frames it is paged through. An
+     * EGA comes with the PSRAM (256 KB, as on the Gertie board) or with a
+     * BIOS from the loader (64 KB: the Gertie BIOS drives it); GLaBIOS
+     * knows no EGA. */
+    top = pool_size - size;
+    ega_bytes = psram_ok ? 256u * 1024u : bios_linked ? 64u * 1024u : 0;
+    while (ega_bytes && top < ega_bytes + MIN_LEFT)
+        ega_bytes = ega_bytes > 64u * 1024u ? 64u * 1024u : 0;  /* a Pico: smaller, or none */
+    top -= ega_bytes;
+    if (psram_ok) {
+        nframes = top / 4096u > PC_MAX_FRAMES ? PC_MAX_FRAMES : top / 4096u;
         ram_size = 640u * 1024u;
+    } else {
+        nframes = 0;
+        ram_size = top & ~(uint32_t)0x3FFF;                 /* GLaBIOS counts 16 KB steps */
+        if (ram_size > 640u * 1024u)
+            ram_size = 640u * 1024u;
+    }
     ram_kb = ram_size / 1024u;
 
     memset(&host, 0, sizeof host);
@@ -476,9 +516,16 @@ static void boot(int power_on)
     host.speaker = speaker;
     host.post_code = post_code;
     host.link_out = link_out;
-    pc_init(&pc, &host, pool, ram_size, pool + pool_size - size, size, PICOX86_CPU_MODEL);
+    host.ram_read = ram_read;
+    host.ram_write = ram_write;
+    pc_init(&pc, &host, psram_ok ? NULL : pool, ram_size, pool + pool_size - size, size,
+            PICOX86_CPU_MODEL);
+    if (psram_ok)
+        pc_use_paging(&pc, pool, nframes);
     if (bios_linked)
         pc_bios_writable(&pc);          /* the Gertie board runs its BIOS from RAM */
+    if (ega_bytes)
+        pc_attach_ega(&pc, (uint32_t *)(void *)(pool + top), ega_bytes / 4u);
     set_speed(speed_khz);
 
     /* Drive A: the loader's image, sized by its boot sector like the Gertie
@@ -498,12 +545,13 @@ static void boot(int power_on)
             floppy_size = 0;
     }
 
-    snprintf(msg, sizeof msg, "picox86: %lu KB RAM, BIOS %lu KB %s, A: %lu KB %s",
-             (unsigned long)ram_kb, (unsigned long)(size / 1024u),
-             bios_linked ? "from GertieBoardLoader" : "built in",
-             (unsigned long)(floppy_size / 1024u), floppy_linked ? "from GertieBoardLoader" : "built in");
-    printf("%s; Ctrl-] ? for commands\n", msg);
+    snprintf(msg, sizeof msg, "picox86: %lu KB RAM%s, EGA %lu KB, BIOS %lu KB %s, A: %lu KB %s",
+             (unsigned long)ram_kb, psram_ok ? " in PSRAM" : "", (unsigned long)(ega_bytes / 1024u),
+             (unsigned long)(size / 1024u), bios_linked ? "from the loader" : "built in",
+             (unsigned long)(floppy_size / 1024u), floppy_linked ? "from the loader" : "built in");
+    printf("%s; Ctrl-] ? for commands\n%s\n", msg, psram_status());
     link_message(msg);
+    link_message(psram_status());
     rep.t = pace_t0 = time_us_64();
     rep.cycles = pace_c0 = 0;
 }
@@ -542,6 +590,7 @@ int main(void)
         for (;;)
             link_poll();
     }
+    psram_ok = psram_init(pool);        /* tests in the pool, before the PC owns it */
     boot(1);
 
     for (;;) {

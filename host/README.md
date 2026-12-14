@@ -7,11 +7,12 @@ the firmware runs the same sources on the Pico and Pico 2.
 ```
 cpu/        8086/8088 core with an optional 80186 mode (i8086.h / i8086.c)
 machine/    PC/XT: 8259 PIC, 8253 PIT, 8237 DMA, 8255 PPI + keyboard,
-            CGA registers, 765 floppy controller (pc.h is the API);
+            CGA registers, 765 floppy controller, an optional EGA (ega.c),
+            RAM paged from a backing store (paging.c); pc.h is the API;
             term.c turns serial terminal input into keystrokes
 host/       PC programs: pcemu (runs the machine), sst_runner (CPU tests),
-            cga_test and term_test (the firmware's screen and keyboard),
-            clock_test (CPU clock vs timer)
+            cga_test, ega_test and term_test (the firmware's screen and
+            keyboard), clock_test (CPU clock vs timer)
 tests/      fetch_sst.py / fetch_186.py download the CPU test vectors
 tools/      fetch_sw.py downloads GLaBIOS and FreeDOS into sw/
 picox86/    Pico firmware: firmware.c (the PC on core 0), cga_render.c
@@ -86,10 +87,24 @@ in and copy the UF2 onto the drive that appears.
   (`gertieboard_picox86_bios.64k`, the Gertie BIOS built for picox86 by
   `tools/mkbios_picox86.sh` in the gertieboard repository) or a plain ROM
   such as GLaBIOS. The 765 does the Gertie BIOS's non-DMA transfers.
-- **RAM**: what is free after the firmware and the BIOS, in 16 KB steps:
-  416 KB on a Pico 2 (400 KB with the 24 KB Gertie BIOS), 160 KB on a Pico
-  (144 KB). FreeDOS's installer floppy needs 176 KB, so it boots on a Pico 2
-  only; DOS 3.3 fits a Pico with 115 KB free.
+- **PSRAM**: the board's 8 MB APS6404L (CS GP7, SCK GP5, SIO0-3 on GP6,
+  8, 9, 4), driven in SPI mode by PIO (`psram.c`). At power-on picox86
+  checks its ID and tries clock dividers with a data test, then keeps the
+  PC's 640 KB in it, paged through 4 KB frames of the Pico's own RAM (35 on
+  a Pico 2 beside a 256 KB EGA): resident pages run at full speed, a missing
+  one is fetched, and a written one goes back when it is evicted. `Ctrl-] s`
+  and the loader's log show what the test found and the page counts.
+- **EGA**: mode 0Dh (320x200, 16 of 64 colours) and 0Eh (640x200) beside
+  the CGA, as on the Gertie board: write modes 0-2, read modes 0-1, the
+  latches, set/reset, rotate and logic functions, bit mask, palette,
+  overscan, plane enable, pel panning, start address and offset. The Gertie
+  BIOS drives it (GLaBIOS knows no EGA). 256 KB with the PSRAM, 64 KB with
+  a loader BIOS but no PSRAM, none with the built-in GLaBIOS.
+- **RAM** without the PSRAM: what is free after the firmware, the BIOS and
+  the EGA, in 16 KB steps: 400 KB on a Pico 2 with GLaBIOS (320 KB with the
+  Gertie BIOS and its 64 KB EGA), 144 KB on a Pico. FreeDOS's installer
+  floppy needs 176 KB, so it boots on a Pico only with the PSRAM; DOS 3.3
+  fits with ~100 KB free.
 - **Built-in floppy**: write-protected, as it lives in flash. With
   `-DPICOX86_FLOPPY_WRITES=ON` writes are saved into the flash copy
   (not yet tried on hardware). Another image: `-DPICOX86_FLOPPY=path`
@@ -132,7 +147,9 @@ Ctrl-Alt-Del).
 32 instruction addresses; `--post` prints port 80h POST codes and the Gertie
 BIOS's POST messages (port 3F6), and flags any byte sent outside a message
 frame (GertieBoardLoader would take a stray 33 for the start of a frame).
-`--bios-rw` maps the BIOS writable, which
+`--ega` adds a 256 KB EGA, `--paged N` keeps the RAM behind N 4 KB frames
+as the Pico does with its PSRAM (`--post` prints the page counts and the
+EGA registers). `--bios-rw` maps the BIOS writable, which
 the Gertie BIOS needs. The BIOS's
 `.lst` listings in `sw/glabios/` map addresses to its source. To try the
 Pico 2's setup: `--cpu 186 --ram 416 --readonly --mhz 16 --png screen.png`.
@@ -168,11 +185,17 @@ dropping the few that depend on 286-only behaviour.
   SingleStepTests 8088 v2; the 186 mode passes all 211,823 derived tests.
   Timing is an estimate (about 4 clocks per bus access), not cycle-exact.
 - Machine: GLaBIOS passes its POST with no errors; FreeDOS 1.4 boots from
-  floppy to `A:\>`, as an 8088 or an 80186.
+  floppy to `A:\>`, as an 8088 or an 80186. The EGA passes `ega_test` and
+  the Gertie board's EGATEST, and runs King's Quest (AGI) in mode 0Dh with
+  the Gertie BIOS, also with the RAM paged through 36 frames (`--paged`).
 - Pico firmware: boots FreeDOS on a Pico 2 (the first version, which ran
   the CPU from flash, was too slow there). The faster version with the CPU
   loop in RAM is checked on a PC (FreeDOS at 4.77 to 60 MHz, warm reboots),
   not yet on hardware; `Ctrl-] s` shows the speed it gets. The
   GertieBoardLoader link (second USB serial port) is untested on hardware;
   the Gertie BIOS for picox86 boots DOS 3.3 and FreeDOS in pcemu.
-- Not yet: hard disk, a USB keyboard, CGA graphics and the speaker in pcemu.
+- The PSRAM driver is untested on hardware; its power-on test reports what
+  it found (`Ctrl-] s`). SPI only: a quad mode would have to shuffle the
+  data bits, as SIO0-3 are not on consecutive GPIOs.
+- Not yet: hard disk, a USB keyboard, EGA 350-line modes, the speaker in
+  pcemu.
