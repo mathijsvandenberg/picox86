@@ -130,7 +130,9 @@ Ctrl-Alt-Del).
 
 `--break SEG:OFF` stops at an address and prints the registers and the last
 32 instruction addresses; `--post` prints port 80h POST codes and the Gertie
-BIOS's POST messages (port 3F6). `--bios-rw` maps the BIOS writable, which
+BIOS's POST messages (port 3F6), and flags any byte sent outside a message
+frame (GertieBoardLoader would take a stray 33 for the start of a frame).
+`--bios-rw` maps the BIOS writable, which
 the Gertie BIOS needs. The BIOS's
 `.lst` listings in `sw/glabios/` map addresses to its source. To try the
 Pico 2's setup: `--cpu 186 --ram 416 --readonly --mhz 16 --png screen.png`.

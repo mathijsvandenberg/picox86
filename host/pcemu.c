@@ -91,19 +91,27 @@ static void post_code(void *ctx, uint8_t code)
 }
 
 /* Port 3F6: the Gertie BIOS frames its POST messages for the floppy link,
- * 33 03 len 0 0 text. Print the text. */
+ * 33 03 len 0 0 text. Print the text, and any byte outside a frame: the
+ * loader would take a stray 33 (a text '3') for the start of a frame and
+ * lose the real one after it. */
 static void link_out(void *ctx, uint8_t b)
 {
     static uint8_t frame[5 + 255];
     static unsigned n;
     host_t *h = ctx;
 
-    if (n == 0 && b != 0x33)
-        return;                         /* resynchronise on the preamble */
+    if (n == 0 && b != 0x33) {
+        if (h->post)
+            fprintf(stderr, "LINK stray byte %02X ('%c') outside a frame\n", b,
+                    b >= 0x20 && b < 0x7F ? b : '.');
+        return;
+    }
     frame[n++] = b;
-    if (n == 2 && b != 0x03)
+    if (n == 2 && b != 0x03) {
+        if (h->post)
+            fprintf(stderr, "LINK frame type %02X is not a POST message\n", b);
         n = 0;
-    else if (n >= 5 && n == 5u + frame[2]) {
+    } else if (n >= 5 && n == 5u + frame[2]) {
         if (h->post)
             fprintf(stderr, "BOARD %.*s\n", (int)frame[2], (const char *)frame + 5);
         n = 0;
