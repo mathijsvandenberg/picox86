@@ -29,6 +29,9 @@ target_link_libraries(screenshot PUBLIC machine)
 
 add_executable(pcemu pcemu.c)
 target_link_libraries(pcemu PRIVATE machine screenshot)
+# The BIOS pcemu boots unless --bios says otherwise: picox86's own.
+get_filename_component(pcemu_bios ${CMAKE_CURRENT_SOURCE_DIR}/../bios/picox86_bios.bin ABSOLUTE)
+target_compile_definitions(pcemu PRIVATE PCEMU_BIOS="${pcemu_bios}")
 
 add_executable(cga_test cga_test.c)
 target_link_libraries(cga_test PRIVATE screenshot)

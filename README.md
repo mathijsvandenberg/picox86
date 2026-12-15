@@ -45,14 +45,14 @@ Hardware used on bottom of PCB:
 Building and running (2026 rewrite)
 -----------------------------------
 
-The emulator was restarted on a new, tested core: `cpu/` is a portable 8086/8088 (+ optional 80186) that passes the SingleStepTests suites, and `machine/` is a PC/XT around it that boots GLaBIOS and FreeDOS. The firmware runs it on core 0 and draws its CGA screen over DVI on core 1; the same code runs on a PC as `pcemu`.
+The emulator was restarted on a new, tested core: `cpu/` is a portable 8086/8088 (+ optional 80186) that passes the SingleStepTests suites, and `machine/` is a PC/XT around it that boots DOS with picox86's own BIOS (`bios/`, built from the Gertie board's BIOS). The firmware runs it on core 0 and draws its CGA screen over DVI on core 1; the same code runs on a PC as `pcemu`.
 
 ```
 .\build.ps1                  # Windows: PC tools + Pico 2 firmware  (./build.sh elsewhere)
                              # -> picox86\build-pico2\picox86.uf2, BIOS and FreeDOS floppy built in
-host\build\Release\pcemu --bios sw\glabios\GLABIOS_0.4.2_8X.ROM --fda sw\freedos\720k\x86BOOT.img
+host\build\Release\pcemu --cpu 186 --fda sw\freedos\720k\x86BOOT.img
 ```
 
-On the Pico, type in a serial terminal on its first USB serial port; Ctrl-] then `d`/`r`/`t`/`s` dumps the screen, resets, steps the CPU clock (4.77/8/10/16 MHz/max), reports speed. Its second USB serial port is for [GertieBoardLoader](https://github.com/mathijsvandenberg/GertieBoardLoader), which then serves the BIOS and drive A: as it does for the Gertie board. With the board's PSRAM the PC has 640 KB, and with the Gertie BIOS an EGA (mode 0Dh).
+On the Pico, type in a serial terminal on its first USB serial port; Ctrl-] then `d`/`r`/`t`/`s` dumps the screen, resets, steps the CPU clock (4.77/8/10/16 MHz/max), reports speed. Its second USB serial port is for [GertieBoardLoader](https://github.com/mathijsvandenberg/GertieBoardLoader), which then serves the BIOS and drive A: as it does for the Gertie board. With the board's PSRAM the PC has 640 KB and a 256 KB EGA (mode 0Dh).
 
 The only setup needed is the Raspberry Pi Pico VS Code extension (installed once) and, for the PC tools, Visual Studio with C++. Details: [host/README.md](host/README.md).

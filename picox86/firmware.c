@@ -429,11 +429,12 @@ static void screen_line(int row, const char *msg)
 }
 
 /* Where the ROM is in the loader's 64 KB BIOS space. A Gertie board image
- * fills the whole F segment, the ROM at its top and FF (or 00) below it; a
- * plain ROM file such as GLaBIOS's 8 KB sits at the start, zero-padded.
+ * (such as bios/picox86_bios.64k) fills the whole F segment, the ROM at its
+ * top and FF (or 00) below it; a plain ROM file sits at the start,
+ * zero-padded, and goes at the top of the F segment in whole 4 KB pages.
  * Either way the ROM must end in a reset vector (EA = JMP FAR, 16 bytes from
  * the end). Only the ROM itself takes RAM. */
-static int find_rom(const uint8_t *img, uint32_t *off, uint32_t *size)
+static int find_rom(uint8_t *img, uint32_t *off, uint32_t *size)
 {
     uint32_t first = 0, last = BIOS_SPACE;
 
@@ -447,10 +448,14 @@ static int find_rom(const uint8_t *img, uint32_t *off, uint32_t *size)
     }
     while (last && !img[last - 1])
         last--;
-    for (*size = 0x2000; *size < last; *size <<= 1)
-        ;
-    *off = 0;
-    return last && *size <= BIOS_SPACE && img[*size - 16] == 0xEA ? 0 : -1;
+    last = (last + 0x7FFu) & ~(uint32_t)0x7FF;      /* ROMs come in 2 KB steps; may end in 00 */
+    if (last == 0 || img[last - 16] != 0xEA)
+        return -1;
+    *size = (last + 0xFFFu) & ~(uint32_t)0xFFF;     /* pad in front: the end stays the end */
+    *off = BIOS_SPACE - *size;
+    memmove(img + *off + (*size - last), img, last);
+    memset(img + *off, 0xFF, *size - last);
+    return 0;
 }
 
 /* Start (or restart) the PC: BIOS and drive A: from GertieBoardLoader if it
@@ -490,12 +495,11 @@ static void boot(int power_on)
     bios_size = size;
 
     /* The pool, top down: the BIOS, the EGA planes, then the PC's RAM - or,
-     * with the PSRAM holding the RAM, the frames it is paged through. An
-     * EGA comes with the PSRAM (256 KB, as on the Gertie board) or with a
-     * BIOS from the loader (64 KB: the Gertie BIOS drives it); GLaBIOS
-     * knows no EGA. */
+     * with the PSRAM holding the RAM, the frames it is paged through. The
+     * EGA has 256 KB with the PSRAM, as on the Gertie board, else 64 KB:
+     * enough for mode 0Dh. */
     top = pool_size - size;
-    ega_bytes = psram_ok ? 256u * 1024u : bios_linked ? 64u * 1024u : 0;
+    ega_bytes = psram_ok ? 256u * 1024u : 64u * 1024u;
     while (ega_bytes && top < ega_bytes + MIN_LEFT)
         ega_bytes = ega_bytes > 64u * 1024u ? 64u * 1024u : 0;  /* a Pico: smaller, or none */
     top -= ega_bytes;
@@ -504,7 +508,7 @@ static void boot(int power_on)
         ram_size = 640u * 1024u;
     } else {
         nframes = 0;
-        ram_size = top & ~(uint32_t)0x3FFF;                 /* GLaBIOS counts 16 KB steps */
+        ram_size = top & ~(uint32_t)0x3FFF;                 /* the BIOS counts 16 KB steps */
         if (ram_size > 640u * 1024u)
             ram_size = 640u * 1024u;
     }
@@ -522,8 +526,7 @@ static void boot(int power_on)
             PICOX86_CPU_MODEL);
     if (psram_ok)
         pc_use_paging(&pc, pool, nframes);
-    if (bios_linked)
-        pc_bios_writable(&pc);          /* the Gertie board runs its BIOS from RAM */
+    pc_bios_writable(&pc);              /* the BIOS keeps variables in its own segment */
     if (ega_bytes)
         pc_attach_ega(&pc, (uint32_t *)(void *)(pool + top), ega_bytes / 4u);
     set_speed(speed_khz);

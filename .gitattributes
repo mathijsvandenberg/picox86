@@ -1,2 +1,5 @@
 # Shell scripts must keep LF line endings, also in Windows checkouts
 *.sh text eol=lf
+# BIOS images: bytes, never line endings (a .64k starts with 40 KB of FF)
+*.64k binary
+*.bin binary

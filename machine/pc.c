@@ -498,12 +498,24 @@ void pc_set_cpu_hz(pc_t *pc, uint32_t hz)
         clock_cpu(pc, hz);
 }
 
-/* The CPU reached the boot sector, or the BIOS self-test entry. */
+/* The CPU reached the boot sector, or the BIOS self-test entry: where the
+ * BIOS's reset vector (a JMP FAR 16 bytes from its end) goes, which a warm
+ * boot also jumps to. F000:E05B, an XT BIOS's usual entry, if there is none. */
 static void post_watch(pc_t *pc)
 {
+    const uint8_t *rv = pc->bios_size >= 16 ? pc->bios + pc->bios_size - 16 : NULL;
+
     pc->posting = !pc->posting;
-    pc->watch_cs = pc->posting ? 0x0000 : 0xF000;
-    pc->watch_ip = pc->posting ? 0x7C00 : 0xE05B;
+    if (pc->posting) {
+        pc->watch_cs = 0x0000;
+        pc->watch_ip = 0x7C00;
+    } else if (rv && rv[0] == 0xEA) {
+        pc->watch_ip = (uint16_t)(rv[1] | rv[2] << 8);
+        pc->watch_cs = (uint16_t)(rv[3] | rv[4] << 8);
+    } else {
+        pc->watch_cs = 0xF000;
+        pc->watch_ip = 0xE05B;
+    }
     clock_cpu(pc, pc->slow_post && pc->posting ? PC_CPU_HZ : pc->turbo_hz);
 }
 

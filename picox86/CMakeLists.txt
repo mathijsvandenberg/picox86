@@ -77,7 +77,11 @@ target_compile_definitions(machine PRIVATE "I8086_HOT_SECTION=\".time_critical.p
 #                          Off: on the picox86 board GPIO 0-3 go to the SPI
 #                          flash. USB serial is always on.
 get_filename_component(PICOX86_SW ${CMAKE_CURRENT_LIST_DIR}/../sw ABSOLUTE)
-set(PICOX86_BIOS "${PICOX86_SW}/glabios/GLABIOS_0.4.2_8X.ROM" CACHE FILEPATH "BIOS ROM built into the firmware")
+if(PICOX86_BIOS MATCHES "GLABIOS")            # a build folder from before bios/
+	message(STATUS "picox86: GLaBIOS is no longer used; building in bios/picox86_bios.bin")
+	unset(PICOX86_BIOS CACHE)
+endif()
+set(PICOX86_BIOS "${CMAKE_CURRENT_LIST_DIR}/../bios/picox86_bios.bin" CACHE FILEPATH "BIOS ROM built into the firmware")
 set(PICOX86_FLOPPY "${PICOX86_SW}/freedos/720k/x86BOOT.img" CACHE FILEPATH "Floppy image for drive A:, empty for none")
 set(PICOX86_CPU 186 CACHE STRING "Emulated CPU: 8088 or 186")
 set_property(CACHE PICOX86_CPU PROPERTY STRINGS 8088 186)
@@ -88,17 +92,18 @@ set(PICOX86_SPEAKER_PIN -1 CACHE STRING "GPIO for the PC speaker, -1 for none")
 option(PICOX86_FLOPPY_WRITES "Save floppy writes in flash" OFF)
 option(PICOX86_STDIO_UART "Keyboard and console also on UART0 (GPIO 0/1)" OFF)
 
-# GLaBIOS and FreeDOS are not in the repository (GPL); tools/fetch_sw.py
-# downloads them into sw/, checked against pinned hashes. Run it if needed.
-if(NOT EXISTS "${PICOX86_BIOS}" OR (PICOX86_FLOPPY AND NOT EXISTS "${PICOX86_FLOPPY}"))
+# The BIOS is bios/picox86_bios.bin, built from bios/xtbios_src.s by
+# bios/build.sh. FreeDOS is not in the repository (GPL); tools/fetch_sw.py
+# downloads it into sw/, checked against pinned hashes. Run it if needed.
+if(PICOX86_FLOPPY AND NOT EXISTS "${PICOX86_FLOPPY}")
 	find_package(Python3 COMPONENTS Interpreter)
 	if(Python3_FOUND)
-		message(STATUS "picox86: downloading GLaBIOS and FreeDOS into sw/ (tools/fetch_sw.py)")
+		message(STATUS "picox86: downloading FreeDOS into sw/ (tools/fetch_sw.py)")
 		execute_process(COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_LIST_DIR}/../tools/fetch_sw.py)
 	endif()
 endif()
 if(NOT EXISTS "${PICOX86_BIOS}")
-	message(FATAL_ERROR "picox86: no BIOS at ${PICOX86_BIOS}. Run: python tools/fetch_sw.py (or set PICOX86_BIOS)")
+	message(FATAL_ERROR "picox86: no BIOS at ${PICOX86_BIOS}. Run: wsl bash bios/build.sh (or set PICOX86_BIOS)")
 endif()
 if(PICOX86_FLOPPY AND NOT EXISTS "${PICOX86_FLOPPY}")
 	message(FATAL_ERROR "picox86: no floppy image at ${PICOX86_FLOPPY}. Run: python tools/fetch_sw.py (or set PICOX86_FLOPPY)")

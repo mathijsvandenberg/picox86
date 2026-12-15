@@ -14,11 +14,12 @@
  * then takes proportionally less of that time. Like many turbo XTs, the
  * BIOS self-test still runs at 4.77 MHz, because BIOSes time some hardware
  * checks with CPU loops (GLaBIOS's DMA check fails above ~15 MHz with 416 KB).
+ * The self-test runs from the BIOS's reset entry to the boot sector at 7C00.
  *
  * Memory map:  00000-(RAM)   conventional RAM, supplied by the platform
  *              A0000-AFFFF   EGA bit planes, if attached and mapped there
  *              B8000-BFFFF   CGA 16 KB video RAM (mirrored at BC000)
- *              (1M - size)   BIOS ROM, e.g. GLaBIOS (8 KB at FE000)
+ *              (1M - size)   BIOS, e.g. picox86's 24 KB at FA000 (bios/)
  *              anything else reads FF, writes are dropped
  */
 #ifndef PC_H

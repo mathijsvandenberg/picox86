@@ -1,19 +1,21 @@
 /*
  * pcemu.c - runs the portable PC/XT (machine/) on a PC, for development.
  *
- *   pcemu --bios ROM [--fda IMG] [--fdb IMG] [options]
+ *   pcemu [--bios ROM] [--fda IMG] [--fdb IMG] [options]
  *
  * Options:
+ *   --bios ROM        BIOS image: a ROM, or a 64 KB F-segment image (.64k);
+ *                     default picox86's, bios/picox86_bios.bin. The BIOS area
+ *                     is writable, as on the Pico and the Gertie board (their
+ *                     BIOS keeps variables in its own segment)
  *   --cpu 8088|186    CPU model (default 8088)
  *   --ram KB          conventional memory, 64-640 (default 640)
  *   --mhz N           CPU clock in MHz (default 4.77); the timer and the
  *                     rest of the machine keep a real XT's speed
  *   --write           save floppy writes back to the image files on exit
  *   --readonly        insert the floppies write-protected
- *   --bios-rw         BIOS area writable, as on the Gertie board (its BIOS
- *                     keeps variables in its own segment)
- *   --ega             a 256 KB EGA beside the CGA, as on the Gertie board (its
- *                     BIOS sets mode 0Dh; --png shows the EGA picture)
+ *   --ega             a 256 KB EGA beside the CGA, as on the Pico with its
+ *                     PSRAM (the BIOS sets mode 0Dh; --png shows EGA)
  *   --paged N         keep the RAM in a backing store behind N 4 KB frames, as
  *                     the Pico does with its PSRAM; --post prints the faults
  *   --headless SECS   run SECS of emulated time as fast as possible, print the
@@ -24,8 +26,8 @@
  *                     \wN; wait N seconds
  *   --keys-at SECS    emulated time to start typing (default 0)
  *   --turbo           interactive: run as fast as possible, not at 4.77 MHz
- *   --post            print POST codes (port 80h), and the Gertie board
- *                     BIOS's POST messages (its link frames on port 3F6)
+ *   --post            print POST codes (port 80h), and the BIOS's POST
+ *                     messages (its link frames to the loader on port 3F6)
  *   --trace           on a CPU error, print the last 32 instruction addresses
  *   --break SEG:OFF   stop when CS:IP reaches SEG:OFF (implies --trace)
  *   --png FILE        headless: also save the screen as the Pico would show
@@ -374,8 +376,8 @@ static void run_interactive(pc_t *pc, int turbo, const char **keys, double keys_
 static void usage(void)
 {
     fprintf(stderr,
-            "usage: pcemu --bios ROM [--fda IMG] [--fdb IMG] [--cpu 8088|186] [--ram KB] [--mhz N] [--paged N]\n"
-            "             [--write] [--readonly] [--bios-rw] [--ega] [--headless SECS] [--keys TEXT]\n"
+            "usage: pcemu [--bios ROM] [--fda IMG] [--fdb IMG] [--cpu 8088|186] [--ram KB] [--mhz N] [--paged N]\n"
+            "             [--write] [--readonly] [--ega] [--headless SECS] [--keys TEXT]\n"
             "             [--keys-at SECS] [--png FILE] [--turbo] [--post] [--trace]\n");
     exit(2);
 }
@@ -385,11 +387,11 @@ int main(int argc, char **argv)
     static pc_t pc;
     static host_t host;
     static uint8_t ram[640 * 1024];
-    const char *bios_path = NULL, *keys = NULL, *png = NULL;
+    const char *bios_path = PCEMU_BIOS, *keys = NULL, *png = NULL;
     double headless = -1, keys_at = 0, mhz = 0;
     static uint32_t ega_planes[65536];
     static uint8_t frames[PC_MAX_FRAMES * 4096];
-    int i, model = I8086_MODEL_8088, turbo = 0, write_back = 0, readonly = 0, bios_rw = 0, ega = 0, rc = 0;
+    int i, model = I8086_MODEL_8088, turbo = 0, write_back = 0, readonly = 0, ega = 0, rc = 0;
     unsigned paged = 0;
     uint32_t ram_kb = 640, bios_size = 0;
     uint8_t *bios;
@@ -410,7 +412,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--turbo")) turbo = 1;
         else if (!strcmp(a, "--write")) write_back = 1;
         else if (!strcmp(a, "--readonly")) readonly = 1;
-        else if (!strcmp(a, "--bios-rw")) bios_rw = 1;
+        else if (!strcmp(a, "--bios-rw")) ;      /* the BIOS is always writable now */
         else if (!strcmp(a, "--ega")) ega = 1;
         else if (!strcmp(a, "--paged") && v) { paged = (unsigned)atoi(v); i++; }
         else if (!strcmp(a, "--png") && v) { png = v; i++; }
@@ -426,7 +428,7 @@ int main(int argc, char **argv)
         }
         else usage();
     }
-    if (!bios_path || ram_kb < 64 || ram_kb > 640 || (mhz != 0 && (mhz < 1 || mhz > 1000)) ||
+    if (ram_kb < 64 || ram_kb > 640 || (mhz != 0 && (mhz < 1 || mhz > 1000)) ||
         (paged && (paged < 8 || paged > PC_MAX_FRAMES)))
         usage();
     bios = load_file(bios_path, &bios_size);
@@ -448,8 +450,7 @@ int main(int argc, char **argv)
     if (paged)
         pc_use_paging(&pc, frames, paged);
     pc_set_cpu_hz(&pc, (uint32_t)(mhz * 1e6));
-    if (bios_rw)
-        pc_bios_writable(&pc);
+    pc_bios_writable(&pc);
     if (ega)
         pc_attach_ega(&pc, ega_planes, 65536);
     for (i = 0; i < PC_FLOPPIES; i++) {
